@@ -1,0 +1,215 @@
+# Integration Manifest — MK AI Organization Phase 1
+# Owner: Agent 03 Integration and Release Director.
+#
+# Purpose: prevent a visual or coded integration from being mistaken for a live one.
+# Every component is classified by the WEAKEST honest label that applies.
+#
+# classification values:
+#   production_verified  - exercised end to end against production
+#   staging_verified     - exercised end to end against a deployed staging host
+#   local_only           - executed on the developer machine only
+#   logic_verified       - deterministic tests pass against injected fakes; no real dependency touched
+#   structural_only      - artifact parsed and asserted; the runtime it describes never ran
+#   interface_only       - boundary defined with a fake implementation; real component absent
+#   blocked_credentials  - cannot proceed without a named missing credential
+#   blocked_provider     - cannot proceed without external account or host access
+#   not_implemented      - deliberately out of scope for Phase 1, recorded not hidden
+
+meta:
+  phase: 1
+  generated_by: Agent 03 Integration and Release Director
+  host_exists: false
+  containers_ever_started: false
+  authenticated_model_call_made: false
+  telegram_message_exchanged: false
+
+components:
+  - name: frozen-contracts
+    path: packages/contracts/
+    ui_status: n/a
+    backend_status: implemented
+    credential_status: not_required
+    verified_local: true
+    verified_staging: false
+    verified_production: false
+    classification: logic_verified
+    notes: Task state machine, model policy, approval rules, event envelope, budget, SQL surface.
+
+  - name: task-state-service
+    path: packages/core/
+    ui_status: n/a
+    backend_status: implemented
+    credential_status: not_required_for_sqlite
+    verified_local: true
+    verified_staging: false
+    verified_production: false
+    classification: logic_verified
+    notes: >
+      Deterministic transitions, idempotent creation, optimistic concurrency, approvals with
+      one-time tokens and payload binding, memory scoping, cost ledger. Verified against SQLite.
+
+  - name: postgres-schema
+    path: packages/core/sql/schema.sql
+    ui_status: n/a
+    backend_status: authored
+    credential_status: blocked
+    verified_local: false
+    verified_staging: false
+    verified_production: false
+    classification: structural_only
+    notes: >
+      Never executed. psql absent and no Postgres reachable. Row-level security policies and
+      audit-immutability grants are unrun. Blocker B-09. First action of Gate 2.
+
+  - name: postgres-adapter
+    path: packages/core/sql/pg-client.ts
+    ui_status: n/a
+    backend_status: authored
+    credential_status: blocked
+    verified_local: false
+    verified_staging: false
+    verified_production: false
+    classification: interface_only
+    notes: Requires `pnpm add pg`. Only its pure placeholder rewriter is unit tested.
+
+  - name: chinese-model-gateway
+    path: packages/gateway/
+    ui_status: n/a
+    backend_status: implemented
+    credential_status: blocked
+    verified_local: true
+    verified_staging: false
+    verified_production: false
+    classification: logic_verified
+    notes: >
+      Alias routing, LiteLLM config generation, cost estimation and the P0 prohibited-provider
+      scanner are tested. No authenticated provider call was made; pricing marked per-model.
+
+  - name: litellm-runtime
+    path: packages/gateway/litellm.config.yaml
+    ui_status: n/a
+    backend_status: config_generated
+    credential_status: blocked
+    verified_local: false
+    verified_staging: false
+    verified_production: false
+    classification: structural_only
+    notes: No LiteLLM process was ever started. Config contains env references, never secrets.
+
+  - name: provider-deepseek
+    credential_status: missing_DEEPSEEK_API_KEY
+    classification: blocked_credentials
+    notes: Endpoint reachable (HTTP 401 unauthenticated). Reachability is not access.
+  - name: provider-dashscope-qwen
+    credential_status: missing_DASHSCOPE_API_KEY
+    classification: blocked_credentials
+    notes: Endpoint reachable (HTTP 404 on bare host).
+  - name: provider-zai-glm
+    credential_status: missing_ZAI_API_KEY
+    classification: blocked_credentials
+    notes: Endpoint reachable (HTTP 301).
+  - name: provider-moonshot-kimi
+    credential_status: missing_MOONSHOT_API_KEY
+    classification: blocked_credentials
+    notes: Endpoint reachable (HTTP 200).
+  - name: provider-minimax
+    credential_status: missing_MINIMAX_API_KEY
+    classification: blocked_credentials
+    notes: Endpoint reachable (HTTP 404 on bare host).
+  - name: provider-qianfan-ernie
+    credential_status: missing_QIANFAN_API_KEY
+    classification: blocked_credentials
+  - name: provider-local-qwen-ollama
+    credential_status: not_required
+    classification: blocked_provider
+    notes: Ollama is not installed on any host in scope.
+
+  - name: telegram-command-center
+    path: packages/telegram/
+    ui_status: implemented
+    backend_status: implemented
+    credential_status: missing_TELEGRAM_BOT_TOKEN
+    verified_local: true
+    verified_staging: false
+    verified_production: false
+    classification: logic_verified
+    notes: >
+      Full command surface, fail-closed allowlist, constant-time webhook secret check, update
+      dedupe, approval cards, redaction. No webhook registered; no real message exchanged.
+
+  - name: openclaw-gateway
+    path: packages/telegram/openclaw-adapter.ts
+    ui_status: n/a
+    backend_status: interface_only
+    credential_status: blocked
+    verified_local: false
+    verified_staging: false
+    verified_production: false
+    classification: interface_only
+    notes: OpenClaw is not installed. Boundary defined with a fake; real component never run.
+
+  - name: n8n-workflows
+    path: automation/n8n/workflows/
+    ui_status: n/a
+    backend_status: authored
+    credential_status: missing_N8N_ENCRYPTION_KEY
+    verified_local: true
+    verified_staging: false
+    verified_production: false
+    classification: structural_only
+    notes: >
+      Eight workflows parsed and asserted for wiring, approval-gate ordering, idempotency,
+      alias-only model calls and absence of literal secrets. No workflow was executed.
+
+  - name: reliability-runtime
+    path: packages/reliability/
+    ui_status: n/a
+    backend_status: implemented
+    credential_status: not_required
+    verified_local: true
+    verified_staging: false
+    verified_production: false
+    classification: logic_verified
+    notes: >
+      Circuit breaker, bounded retry with jitter, dead letters, health aggregation, budget guard,
+      durable emergency stop, update pipeline and rollback. Verified against injected fakes only.
+
+  - name: infrastructure-topology
+    path: infra/
+    ui_status: n/a
+    backend_status: authored
+    credential_status: blocked
+    verified_local: partial
+    verified_staging: false
+    verified_production: false
+    classification: structural_only
+    notes: >
+      Compose topology, hardening, Tailscale, DNS plan and backup scripts authored and syntax
+      checked; the backup tar/checksum/manifest path was exercised locally against temp data.
+      No host provisioned, no container started, no firewall or DNS change applied.
+
+  - name: backup-and-restore
+    path: infra/backup.sh
+    credential_status: missing_BACKUP_S3_and_ENCRYPTION_RECIPIENT
+    verified_local: partial
+    classification: local_only
+    notes: No encrypted artifact uploaded; no Postgres dump or restore performed.
+
+  - name: hermes-research-content-worker
+    classification: not_implemented
+    notes: Team G not dispatched. Depends on Hermes plus a working model gateway. Blocker B-05.
+
+  - name: opencode-coding-worker
+    classification: not_implemented
+    notes: Team H not dispatched. Needs an installed coding agent and scoped GITHUB_SANDBOX_PAT. B-06.
+
+  - name: email-intake-and-draft
+    path: automation/n8n/workflows/05-email-intake-draft.json
+    credential_status: missing_EMAIL_IMAP_and_SMTP
+    classification: structural_only
+    notes: Drafting routes to approval by design; no mailbox was ever connected and no mail sent.
+
+integration_rule: >
+  A component may only be promoted to staging_verified or production_verified by an evidence file
+  under coordination/evidence/ recording a real executed run. scripts/run-gates.ts treats a missing
+  evidence file as BLOCKED and will never infer a pass from the presence of code.

@@ -1,0 +1,63 @@
+# P0 Blockers — Phase 1
+
+Every item below is a **hard** blocker: it cannot be resolved by writing more code in this
+environment, and it gates one or more phase gates. Each names exactly what is missing.
+Per the directive: missing credentials are blockers, not permission to fabricate.
+
+## B-01 — No server exists (blocks Gate 1, and therefore 2–5)
+No `VPS_HOST`, no `VPS_ADMIN_USER`, no `VPS_SSH_KEY_PATH`, no provider account reachable from
+this session. Consequence: nothing was provisioned, hardened, firewalled, deployed or
+health-checked. `infra/` contains reviewable artifacts only.
+**Operator action:** provision one Ubuntu LTS VPS (2 vCPU / 4 GB RAM / 80 GB is sufficient for
+this topology), create the admin user, and record the host + key path.
+
+## B-02 — Docker absent on the control machine (blocks local Gate 2 rehearsal)
+Verified: `docker` and `docker compose` are not installed on this Mac. Consequence: Postgres,
+LiteLLM, n8n and OpenClaw could not be started even locally, so no service-level health check
+was performed anywhere.
+**Operator action:** install Docker Desktop (or Colima) if a local rehearsal is wanted; it is
+not required if the stack goes straight to the VPS.
+
+## B-03 — Zero Chinese-provider API keys (blocks Gate 2 model health, Gate 3, all real model tests)
+All of these env var NAMES are unset: `DEEPSEEK_API_KEY`, `DASHSCOPE_API_KEY`, `ZAI_API_KEY`,
+`MOONSHOT_API_KEY`, `MINIMAX_API_KEY`, `QIANFAN_API_KEY`. Endpoint **reachability** was
+confirmed unauthenticated (`api.deepseek.com` 401, `dashscope-intl.aliyuncs.com` 404,
+`api.z.ai` 301, `api.moonshot.ai` 200, `api.minimax.io` 404) which proves DNS/TLS/HTTP only.
+Consequence: no authenticated call, no measured latency, no verified rate limit, no live
+fallback, no real cost figure.
+**Operator action:** create accounts and keys for at least two providers (DeepSeek and one of
+Qwen/GLM/Kimi is the cheapest useful pair) and load them as env vars on the host.
+
+## B-04 — No Telegram bot token and no public webhook host (blocks Gate 3)
+`TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_WEBHOOK_URL`,
+`TELEGRAM_ALLOWED_USER_IDS` are all unset. Consequence: no webhook registered, no real message
+sent or received. The allowlist **fails closed** — with an empty list the bot authorizes nobody.
+**Operator action:** create the bot with @BotFather, generate a webhook secret, and supply your
+own numeric Telegram user id as the sole initial allowlist entry.
+
+## B-05 — OpenClaw and Hermes not installed (blocks Gate 2/3 worker checks)
+Neither is present on this machine, and neither could be installed meaningfully without the
+host from B-01. Consequence: the worker boundaries exist as interfaces with fakes; no delegated
+task was executed by a real worker.
+
+## B-06 — No coding worker and no scoped GitHub credential (blocks §17 Test 4)
+No approved lightweight coding agent is installed and `GITHUB_SANDBOX_PAT` is unset. Team H was
+therefore **not dispatched** — dispatching it would have produced a report with no executable
+substance, which the directive forbids. This is a deliberate, recorded scope decision.
+
+## B-07 — No backup destination and no encryption recipient (caps Gate 4)
+`BACKUP_S3_*` and `BACKUP_ENCRYPTION_RECIPIENT` are unset, and `age`/`gpg` availability on the
+target host is unverified. Consequence: the backup pipeline was exercised only against local
+temp data; no encrypted artifact was uploaded and no real restore was performed.
+
+## B-08 — No DNS or Cloudflare credentials (blocks public webhook exposure)
+`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ZONE_ID` are unset. DNS records are documented as a plan
+requiring explicit approval. No DNS record was created or modified — per policy, DNS writes are
+never performed autonomously.
+
+## B-09 — Postgres never executed (caps Gate 2 data claims)
+`psql` is absent and no Postgres server was reachable. The production DDL, row-level-security
+policies and audit-immutability grants in `packages/core/sql/` have **never been executed**. All
+data-layer tests ran against SQLite via a documented dialect translation, which protects the
+logic but does not prove the Postgres DDL applies cleanly.
+**Operator action:** run the migration against the real Postgres as the first Gate 2 step.
