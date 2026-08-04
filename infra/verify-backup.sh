@@ -139,8 +139,15 @@ step_prepare() {
   for t in tar awk sed jq; do
     command -v "$t" >/dev/null 2>&1 || die "required tool '$t' not found"
   done
-  mkdir -p "$WORK_DIR"
-  chmod 0700 "$WORK_DIR"
+  # NOTE: this script runs without `set -e` on purpose, so that one failing check
+  # does not abort the whole audit. That makes an unchecked mkdir genuinely
+  # dangerous here — it would continue and report a misleading pile of SKIPs
+  # instead of the real problem. Hence the explicit test and the hard exit.
+  if ! mkdir -p "$WORK_DIR" 2>/dev/null; then
+    die "cannot create the work directory '$WORK_DIR'. Either run as a user who can write to '$WORK_ROOT', or pass --work-root DIR pointing somewhere writable."
+  fi
+  chmod 0700 "$WORK_DIR" \
+    || die "created '$WORK_DIR' but could not chmod it to 0700. It will hold a decrypted copy of production; refusing to continue."
   info "work dir: $WORK_DIR (0700 — will contain production data)"
 }
 

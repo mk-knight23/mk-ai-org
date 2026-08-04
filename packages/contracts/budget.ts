@@ -1,6 +1,14 @@
 /**
  * FROZEN CONTRACT — Gate 0. Budget and loop limits.
  * Owner: Agent 00 Program Director. Values are Phase 1 policy from the directive.
+ *
+ * MONTHLY_HARD_STOP_USD covers MODEL spend only; it excludes infrastructure, which Team B
+ * costed at roughly $10-11/month. So the overall $10-20 target is the EXPECTED total
+ * (~$11-16/month), while the worst case at this hard stop is ~$26/month. The ceiling sits
+ * deliberately far above expected spend, because a guard that trips during ordinary use gets
+ * raised or switched off. If $20 must be a true ceiling on the total, this value has to come
+ * down to roughly 8 — an operator decision about risk appetite.
+ * See coordination/decisions/0007-cost-envelope-vs-hard-stop.md and infra/DEPLOY.md §16.
  */
 
 export const BUDGET = Object.freeze({

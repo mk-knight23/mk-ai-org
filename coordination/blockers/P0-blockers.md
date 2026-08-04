@@ -55,6 +55,26 @@ temp data; no encrypted artifact was uploaded and no real restore was performed.
 requiring explicit approval. No DNS record was created or modified — per policy, DNS writes are
 never performed autonomously.
 
+## B-12 — OpenClaw gateway port mismatch (would break the deployed stack silently)
+Found by Team B while writing the compose file. The frozen `SERVICE_PORTS` contract says the
+OpenClaw gateway listens on **8787**, but the image's default gateway port is **18789**, and it is
+settable only through the config-file key `gateway.port` — not an environment variable. Unless the
+mounted `openclaw.json` sets `gateway.port: 8787`, nothing on the internal network can reach
+OpenClaw and its healthcheck fails. Recorded here because it is the kind of detail that surfaces as
+a baffling outage twenty minutes into a first deploy.
+**Operator action:** set `gateway.port: 8787` in the mounted OpenClaw config before first start, or
+change the contract and the compose file together.
+
+## B-13 — The stated cost envelope and the model hard stop are not both ceilings
+Team B's costing shows infrastructure at ~$10-11/month against a $15 model hard stop, so worst-case
+total is ~$26/month — outside the stated $10-20. Resolved by reading $10-20 as the **expected**
+total (~$11-16) and $15 as a worst-case ceiling, with `BUDGET` left exactly as specified. If $20
+must be a true ceiling, `MONTHLY_HARD_STOP_USD` has to drop to roughly 8. That is an operator
+decision about risk appetite, so it is surfaced rather than decided here. Full reasoning in
+`coordination/decisions/0007-cost-envelope-vs-hard-stop.md`; three options in `infra/DEPLOY.md` §16.
+Note also that the compute price is **partially verified only** — the vendor renders prices
+client-side, so it comes from a secondary source dated 2026-08-02.
+
 ## B-10 — The frozen SqlClient contract cannot reach Postgres (caps every data claim to SQLite)
 Found by Team C while building the production adapter, and reported rather than worked around.
 `SqlClient` was frozen with a **synchronous** signature because `node:sqlite` is synchronous.

@@ -207,8 +207,19 @@ preflight() {
     skipd "database restore (--skip-db)"
   fi
 
-  mkdir -p "$WORK_DIR" "$SCRATCH_DIR"
-  chmod 0700 "$SCRATCH_DIR"
+  # Validate the source EARLY, before creating directories. Discovering a missing
+  # archive after mkdir has run is a worse error message for no benefit.
+  if [ -n "$ARCHIVE_PATH_IN" ] && [ ! -f "$ARCHIVE_PATH_IN" ]; then
+    die "--archive '$ARCHIVE_PATH_IN' does not exist"
+  fi
+
+  # Explicit, explained failure. A bare 'mkdir: Permission denied' from set -e
+  # tells the operator nothing about which directory or why it matters.
+  if ! mkdir -p "$WORK_DIR" "$SCRATCH_DIR" 2>/dev/null; then
+    die "cannot create the scratch directory '$SCRATCH_DIR'. Either run as a user who can write to '$RESTORE_ROOT', or pass --restore-root DIR pointing somewhere writable."
+  fi
+  chmod 0700 "$SCRATCH_DIR" \
+    || die "created '$SCRATCH_DIR' but could not chmod it to 0700. It will hold a full copy of production; refusing to continue with looser permissions."
   ok "scratch prepared: $SCRATCH_DIR (mode 0700 — it will hold production data)"
 }
 
