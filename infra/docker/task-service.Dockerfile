@@ -56,8 +56,8 @@ EXPOSE 8080
 
 ENTRYPOINT ["/sbin/tini", "--"]
 
-# UNVERIFIED ENTRYPOINT TARGET: packages/gateway is owned by another team and did
-# not exist when this file was written. If the entrypoint module path is wrong the
-# container exits non-zero immediately — a loud failure, which is the intent.
-# The owning team must confirm this path before first deploy.
-CMD ["node", "--experimental-strip-types", "packages/gateway/server.ts"]
+# Entrypoint confirmed. `packages/task-service/server.ts` exists, was booted as a real OS
+# process on port 8080 with this env shape, served /healthz and an authenticated POST /tasks,
+# and exited 0 on SIGTERM under tini. It has never run *inside a container* — that is the
+# first genuine deploy test. Closes blocker B-15.
+CMD ["node", "--experimental-strip-types", "packages/task-service/server.ts"]

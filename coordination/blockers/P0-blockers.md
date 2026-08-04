@@ -55,6 +55,31 @@ temp data; no encrypted artifact was uploaded and no real restore was performed.
 requiring explicit approval. No DNS record was created or modified — per policy, DNS writes are
 never performed autonomously.
 
+## B-16 — Approval tokens could not travel in a Telegram button (seam defect, being closed)
+Found by the Task Service engineer and reproduced directly: core minted a 64-hex-character token,
+Telegram's `callback_data` is limited to 64 bytes total plus an action prefix, so the card **rejected**
+a core-issued token while a 43-character base64url token fits at 47 bytes. Both packages were
+individually correct and fully tested — the approval flow simply could not be joined. Decided as an
+encoding change (D-0008): base64url, `TOKEN_BYTES` unchanged at 32, so entropy is identical.
+Truncating hex was rejected outright. Being applied in core now, with a regression test deriving the
+size budget from Telegram's limit so a return to hex fails the build instead of surfacing at runtime
+as "the approval button does nothing".
+
+## B-17 — `dispatcher.ControlRequest` carries no approval token
+Team E's `ControlRequest` interface has no token field, so `control({kind: 'approve' | 'reject'})`
+cannot be honoured. The task service deliberately exposes **no token-less decision path**, because
+that would let anyone who reaches the port bypass the approval contract entirely; its adapter returns
+an explicit refusal naming `POST /approvals/:id/decide` instead. Either Team E adds a token to the
+interface, or the Telegram layer calls that endpoint directly. Refusing was the right call — the
+alternative is a convenience hole in the one control that guards every consequential action.
+
+## B-18 — Health checks assume one host for every component
+`runHealthChecks` in `packages/reliability/` takes a single host for all components, so inside compose
+the litellm, n8n and openclaw probes would resolve to `127.0.0.1` and report critical even when those
+services are healthy. `.env.example` declares no per-component host name, and the task service
+correctly refused to invent one. Consequence: `/health` is not meaningful inside the composed stack
+until `HealthDeps` accepts per-component hosts.
+
 ## B-14 — UFW gives false assurance against published Docker ports (P0 security)
 Found by Team B. Docker's DNAT rules are evaluated **before** UFW's filter rules, so
 `ufw default deny incoming` does **not** block a published container port. Coolify's installer

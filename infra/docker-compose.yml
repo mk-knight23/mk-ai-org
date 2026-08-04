@@ -383,7 +383,14 @@ services:
     environment:
       PORT: "8080"
       NODE_ENV: production
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL missing from .env}
+      # SERVICE-SCOPED OVERRIDE, deliberately not the shared ${DATABASE_URL}.
+      # The frozen SqlClient contract is synchronous and cannot be implemented against
+      # PostgreSQL (blocker B-10), so this service runs on SQLite and REFUSES a postgres://
+      # URL at startup rather than pretending. The shared .env DATABASE_URL must stay a real
+      # PostgreSQL URL because litellm and backup both consume it, hence the override here.
+      # When the AsyncSqlClient port lands, delete this line and the service picks up the
+      # shared PostgreSQL URL with no other change.
+      DATABASE_URL: "file:/var/lib/mk/events/state.sqlite"
       DATABASE_APP_ROLE: ${DATABASE_APP_ROLE:?DATABASE_APP_ROLE missing from .env}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN missing from .env}
       # Empty allow-list means the bot answers nobody. That is the safe default
