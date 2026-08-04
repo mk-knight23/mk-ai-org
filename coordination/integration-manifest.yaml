@@ -209,6 +209,46 @@ components:
     classification: structural_only
     notes: Drafting routes to approval by design; no mailbox was ever connected and no mail sent.
 
+# Measured by the Integration Director on 2026-08-04, by running each suite directly rather
+# than by copying a team's claim. Counts are what `node --test` reported in this environment.
+measured_suites:
+  packages/contracts: 9
+  packages/core: 122
+  packages/gateway: 84
+  packages/telegram: 237      # one known failure at time of writing, see note
+  packages/reliability: 123
+  automation/n8n: 36
+  tests/redteam: 163
+  tests/scripts: 8
+  note: >
+    The single telegram failure is a false positive in that package's own source-hygiene test —
+    its regex matched the literal `from '<pkg>'` inside its own explanatory comment. It is not a
+    real dependency and not a behavioural defect. Recorded here rather than omitted, because a
+    summary that quietly drops a failing test is the exact dishonesty this manifest exists to stop.
+
+independent_verifications:
+  - what: Team D's model prices and ids
+    method: fetched the official DeepSeek and Z.ai pricing pages directly and compared
+    result: exact match — deepseek-v4-flash $0.14/$0.28, deepseek-v4-pro $0.435/$0.87,
+      glm-5.2 $1.4/$4.4, glm-4.7 $0.6/$2.2, glm-4.7-flash free, glm-4.7-flashx $0.07/$0.4
+  - what: Team B's container image digests
+    method: queried the Docker Hub registry API for each tag
+    result: exact match — n8nio/n8n:2.33.3 and pgvector/pgvector:0.8.6-pg17 digests both confirmed
+  - what: Team E's five red-team fixes
+    method: called the fixed functions directly with the red team's own attack inputs
+    result: env-var secrets and embedded URL passwords redacted, all six evasion phrasings
+      detected, all four encoded traversals blocked, no false positive on a normal path
+  - what: Team F's workflow validator
+    method: ran it directly against the real workflows
+    result: 8 workflows, 134 nodes, 17 checks each, 0 findings, exit OK
+  - what: Team B's preflight script
+    method: executed it on this machine
+    result: 15 pass / 4 warn / 6 fail / 22 skip, verdict NOT READY, exit code 2 — correctly
+      reports that this Mac is not a deployment target, and correctly exits non-zero so CI can gate
+  - what: the P0 prohibited-provider gate
+    method: ran the scanner repo-wide after fixing the boundary defect
+    result: 155 files scanned, 6 excluded by policy, 0 skipped, PASS, exit 0
+
 integration_rule: >
   A component may only be promoted to staging_verified or production_verified by an evidence file
   under coordination/evidence/ recording a real executed run. scripts/run-gates.ts treats a missing

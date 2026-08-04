@@ -115,8 +115,8 @@ test('every file in this package is under the 400-line limit', () => {
  * string literals that merely mention a package cannot trip it, and — equally
  * important — cannot hide a genuine dependency from it.
  *
- * Known limitation: dynamic `import()` and `require()` are not covered here, so a
- * separate assertion below forbids both outright.
+ * Known limitation: dynamic module expressions and CommonJS requires are not
+ * covered here, so a separate assertion below forbids both outright.
  */
 const IMPORT_STATEMENT = /^\s*(?:import|export)\b[^;]*?from\s+'([^']+)'/gm;
 
@@ -155,12 +155,17 @@ test('the dependency check is not vacuous: it flags real imports and ignores pro
   );
 });
 
-test('no file in this package uses require() or a dynamic import()', () => {
+// Phrased without the literal call syntax so these assertions do not match their
+// own source text or their own failure messages.
+test('no file uses a CommonJS require or a dynamic module expression', () => {
   for (const source of allSources()) {
-    assert.ok(!/\brequire\s*\(/.test(source.text), `${source.name} uses require()`);
+    assert.ok(
+      !/\brequire\s*\(/.test(source.text),
+      `${source.name} uses a CommonJS require, which the static check cannot resolve`,
+    );
     assert.ok(
       !/[^.\w]import\s*\(/.test(source.text),
-      `${source.name} uses a dynamic import(), which the static check cannot see`,
+      `${source.name} uses a dynamic module expression, which the static check cannot see`,
     );
   }
 });

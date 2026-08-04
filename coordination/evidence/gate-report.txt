@@ -12,16 +12,16 @@ GATE-1 — Foundation verified: BLOCKED
   [BLOCKED] server-provisioned     no evidence file coordination/evidence/server-provisioned.json
   [BLOCKED] containers-running     no evidence file coordination/evidence/containers-running.json
 
-GATE-2 — Core services independently healthy: FAIL
+GATE-2 — Core services independently healthy: BLOCKED
   [PASS   ] core-tests             122 passed, 0 failed
   [PASS   ] gateway-tests          84 passed, 0 failed
-  [FAIL   ] telegram-tests         235 passed, 1 failed
+  [PASS   ] telegram-tests         238 passed, 0 failed
   [PASS   ] reliability-tests      123 passed, 0 failed
   [PASS   ] n8n-validator          36 passed, 0 failed
   [BLOCKED] service-health-live    no evidence file coordination/evidence/service-health-live.json
 
 GATE-3 — Integrated workflows working: BLOCKED
-  [PASS   ] redteam-tests          163 passed, 0 failed
+  [PASS   ] redteam-tests          195 passed, 0 failed
   [BLOCKED] e2e-telegram-task      no evidence file coordination/evidence/e2e-telegram-task.json
   [BLOCKED] e2e-provider-call      no evidence file coordination/evidence/e2e-provider-call.json
   [BLOCKED] e2e-approval           no evidence file coordination/evidence/e2e-approval.json
@@ -39,5 +39,5 @@ GATE-5 — Production readiness: BLOCKED
   [PASS   ] evidence-index         present
   [BLOCKED] zero-p0                no evidence file coordination/evidence/zero-p0-open.json
 
-Automated tests executed by this run: 780 passed, 1 failed
+Automated tests executed by this run: 815 passed, 0 failed
 Note: a later gate cannot be treated as complete while an earlier gate is not PASS.

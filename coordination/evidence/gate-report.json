@@ -3,7 +3,7 @@
   "gateStatus": {
     "gate-0": "PASS",
     "gate-1": "BLOCKED",
-    "gate-2": "FAIL",
+    "gate-2": "BLOCKED",
     "gate-3": "BLOCKED",
     "gate-4": "BLOCKED",
     "gate-5": "BLOCKED"
@@ -107,11 +107,11 @@
         "id": "telegram-tests",
         "kind": "test-suite",
         "target": "packages/telegram/**/*.test.ts",
-        "status": "fail",
-        "detail": "235 passed, 1 failed",
+        "status": "pass",
+        "detail": "238 passed, 0 failed",
         "tests": {
-          "pass": 235,
-          "fail": 1
+          "pass": 238,
+          "fail": 0
         }
       },
       {
@@ -150,9 +150,9 @@
         "kind": "test-suite",
         "target": "tests/redteam/**/*.test.ts",
         "status": "pass",
-        "detail": "163 passed, 0 failed",
+        "detail": "195 passed, 0 failed",
         "tests": {
-          "pass": 163,
+          "pass": 195,
           "fail": 0
         }
       },
@@ -251,7 +251,7 @@
     ]
   },
   "totals": {
-    "pass": 780,
-    "fail": 1
+    "pass": 815,
+    "fail": 0
   }
 }
