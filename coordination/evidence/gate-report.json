@@ -86,9 +86,9 @@
         "kind": "test-suite",
         "target": "packages/core/**/*.test.ts",
         "status": "pass",
-        "detail": "122 passed, 0 failed",
+        "detail": "128 passed, 0 failed",
         "tests": {
-          "pass": 122,
+          "pass": 128,
           "fail": 0
         }
       },
@@ -126,6 +126,17 @@
         }
       },
       {
+        "id": "task-service-tests",
+        "kind": "test-suite",
+        "target": "packages/task-service/**/*.test.ts",
+        "status": "pass",
+        "detail": "60 passed, 0 failed",
+        "tests": {
+          "pass": 60,
+          "fail": 0
+        }
+      },
+      {
         "id": "n8n-validator",
         "kind": "test-suite",
         "target": "automation/n8n/**/*.test.ts",
@@ -150,9 +161,9 @@
         "kind": "test-suite",
         "target": "tests/redteam/**/*.test.ts",
         "status": "pass",
-        "detail": "219 passed, 0 failed",
+        "detail": "221 passed, 0 failed",
         "tests": {
-          "pass": 219,
+          "pass": 221,
           "fail": 0
         }
       },
@@ -184,7 +195,7 @@
         "kind": "script",
         "target": "scripts/scan-prohibited-providers.ts",
         "status": "pass",
-        "detail": "exit=0 scanned 163 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found"
+        "detail": "exit=0 scanned 186 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found"
       },
       {
         "id": "secrets-scan",
@@ -251,7 +262,7 @@
     ]
   },
   "totals": {
-    "pass": 842,
+    "pass": 910,
     "fail": 0
   }
 }

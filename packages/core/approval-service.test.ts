@@ -1,82 +1,35 @@
+/**
+ * Approval decision lifecycle: request, decide, consume, expire.
+ *
+ * Token encoding, shape and the Telegram transport seam live in approval-token.test.ts.
+ * Every rejection path here is asserted against an ApprovalFailureReason from the frozen
+ * contract rather than a message string.
+ */
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { APPROVAL_TTL_SECONDS } from '../contracts/approval.ts';
-import { ApprovalService, digestsMatch } from './approval-service.ts';
-import { canonicalHash, sha256Hex } from './canonical-json.ts';
+import { APPROVAL_TOKEN_CHARS } from './approval-service.ts';
+import { canonicalHash } from './canonical-json.ts';
 import { listAuditForTask } from './event-store.ts';
-import { TaskService } from './task-service.ts';
-import { createHarness, taskInput } from './test-support.ts';
-import type { Harness } from './test-support.ts';
-
-const REQUESTER = 'telegram:1001';
-const APPROVER = 'telegram:2002';
-
-interface Fixture {
-  readonly harness: Harness;
-  readonly approvals: ApprovalService;
-  readonly taskId: string;
-}
-
-function setup(authorizedDeciders?: readonly string[]): Fixture {
-  const harness = createHarness();
-  const tasks = new TaskService({ client: harness.client, clock: harness.clock, ids: harness.ids });
-  const task = tasks.createTask(
-    taskInput({ intent: 'email', risk: 'high', operator: REQUESTER }) as never,
-  );
-  const approvals = new ApprovalService({
-    client: harness.client,
-    clock: harness.clock,
-    ids: harness.ids,
-    authorizedDeciders,
-  });
-  return { harness, approvals, taskId: task.id };
-}
-
-const PAYLOAD = Object.freeze({
-  to: 'newlead@example.test',
-  subject: 'Following up',
-  body: 'Hello there',
-});
-
-function request(fixture: Fixture, payload: unknown = PAYLOAD, requestedBy = REQUESTER) {
-  return fixture.approvals.requestApproval({
-    taskId: fixture.taskId,
-    action: 'email_new_recipient',
-    description: 'send a first-contact email to newlead@example.test',
-    payload,
-    requestedBy,
-  });
-}
-
-test('requestApproval returns a raw token but stores only its sha256', () => {
-  // Arrange
-  const fixture = setup();
-
-  // Act
-  const { approval, token } = request(fixture);
-
-  // Assert
-  assert.equal(token.length, 64, 'a 32-byte token is 64 hex characters');
-  assert.match(token, /^[0-9a-f]{64}$/);
-  assert.equal(approval.token_hash, sha256Hex(token));
-  assert.notEqual(approval.token_hash, token);
-  const rawRow = fixture.harness.client.get<Record<string, unknown>>(
-    'SELECT * FROM approvals WHERE id = ?',
-    [approval.id],
-  );
-  assert.ok(
-    !Object.values(rawRow ?? {}).some((value) => value === token),
-    'the raw token must appear in no column',
-  );
-  fixture.harness.dispose();
-});
+import {
+  FIXTURE_APPROVAL_PAYLOAD as PAYLOAD,
+  FIXTURE_APPROVER as APPROVER,
+  FIXTURE_REQUESTER as REQUESTER,
+  createApprovalFixture as setup,
+  requestFixtureApproval as request,
+} from './test-support.ts';
 
 test('requestApproval binds the approval to the canonical payload hash', () => {
   // Arrange
   const fixture = setup();
 
   // Act: same data, different key order.
-  const { approval } = request(fixture, { subject: 'Following up', body: 'Hello there', to: 'newlead@example.test' });
+  const { approval } = request(fixture, {
+    subject: 'Following up',
+    body: 'Hello there',
+    to: 'newlead@example.test',
+  });
 
   // Assert
   assert.equal(approval.payload_hash, canonicalHash(PAYLOAD));
@@ -187,10 +140,10 @@ test('a wrong token is refused as token_mismatch', () => {
   const fixture = setup();
   const { approval } = request(fixture);
 
-  // Act
+  // Act: correctly shaped but wrong token.
   const outcome = fixture.approvals.decide({
     approvalId: approval.id,
-    token: 'f'.repeat(64),
+    token: 'A'.repeat(APPROVAL_TOKEN_CHARS),
     payloadAtDecisionTime: PAYLOAD,
     decidedBy: APPROVER,
     decision: 'approve',
@@ -231,7 +184,7 @@ test('an unknown approval id is refused as not_found', () => {
   // Act
   const outcome = fixture.approvals.decide({
     approvalId: '00000000-0000-4000-8000-000000000000',
-    token: 'a'.repeat(64),
+    token: 'a'.repeat(APPROVAL_TOKEN_CHARS),
     payloadAtDecisionTime: PAYLOAD,
     decidedBy: APPROVER,
     decision: 'approve',
@@ -346,14 +299,6 @@ test('expireStale sweeps only pending approvals whose TTL has elapsed', () => {
   assert.equal(fixture.approvals.getApproval(stale.approval.id)?.state, 'expired');
   assert.equal(fixture.approvals.getApproval(fresh.approval.id)?.state, 'pending');
   fixture.harness.dispose();
-});
-
-test('digestsMatch compares equal-length digests and rejects mismatched lengths', () => {
-  // Act / Assert
-  assert.equal(digestsMatch(sha256Hex('a'), sha256Hex('a')), true);
-  assert.equal(digestsMatch(sha256Hex('a'), sha256Hex('b')), false);
-  assert.equal(digestsMatch('abcd', sha256Hex('a')), false);
-  assert.equal(digestsMatch('', ''), false);
 });
 
 test('the database itself refuses a self-approval row', () => {

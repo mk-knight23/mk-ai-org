@@ -37,27 +37,30 @@ $ cd "/Users/mkazi/AI Automation July/mk-ai-org" && node --test "tests/redteam/*
 ✔ J5: a zero-token estimate is $0, not a refusal — the guard is not over-eager (0.111542ms)
 ✔ J5: judgeBudget checks blocking conditions before warning conditions (0.117625ms)
 ✔ J5: the frozen budget envelope matches the stated Phase 1 policy (0.074ms)
-ℹ tests 219
+ℹ tests 221
 ℹ suites 0
-ℹ pass 219
+ℹ pass 221
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 368.464292
+ℹ duration_ms 417.741541
 ```
 
 ```
 $ cd "/Users/mkazi/AI Automation July/mk-ai-org" && node scripts/scan-secrets.ts
-secrets-scan: CLEAN (/Users/mkazi/AI Automation July/mk-ai-org)
+secrets-scan: CLEAN (/Users/mkazi/AI Automation July/mk-ai-org) — 0 expected skip(s)
 $ echo $?
 0
 ```
 
+(The `— 0 expected skip(s)` suffix is new: it is the Program Director's hardening of the scanner
+after Team J's NUL byte caused a silent skip. A skip can no longer look like a pass.)
+
 Per-file breakdown, each re-run individually:
 
 ```
-tests/redteam/j1-cross-package-contracts.test.ts ℹ tests 32 ℹ pass 32 ℹ fail 0
+tests/redteam/j1-cross-package-contracts.test.ts ℹ tests 34 ℹ pass 34 ℹ fail 0
 tests/redteam/j2-n8n-validator.test.ts           ℹ tests 24 ℹ pass 24 ℹ fail 0
 tests/redteam/j3-failure-injection.test.ts       ℹ tests 26 ℹ pass 26 ℹ fail 0
 tests/redteam/j4-approval-attacks.test.ts        ℹ tests 34 ℹ pass 34 ℹ fail 0
@@ -71,15 +74,74 @@ Whole-repository suite, re-run by Team J for the J6 audit:
 
 ```
 $ node --test "packages/**/*.test.ts" "automation/**/*.test.ts" "tests/**/*.test.ts"
-ℹ tests 839
+ℹ tests 910
 ℹ suites 0
-ℹ pass 839
+ℹ pass 910
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 1870.234334
+ℹ duration_ms 7438.866459
 ```
+
+### Decision D-0008 — approval token encoding, and Team J's response
+
+After Team J filed, the Task Service engineer found a **seam defect**: core minted a 64-hex-character
+approval token, but Telegram caps `callback_data` at 64 bytes including an action prefix, so a
+core-minted token could not travel in the button meant to approve it. Both sides were individually
+correct and could not be joined. D-0008 re-encodes the same 32 `randomBytes` as base64url (43 chars);
+`TOKEN_BYTES` stays 32, so entropy is unchanged and only the encoding got denser. Truncating the hex
+token was correctly rejected — trading entropy for a formatting constraint would have been the wrong
+fix.
+
+Team J re-verified the decision independently rather than trusting it. 200 tokens minted through the
+real `ApprovalService` and pushed through the real `buildCallbackData`:
+
+```
+  token string lengths : [ 43 ]
+  decoded entropy bytes: [ 32 ] (TOKEN_BYTES = 32 )
+  callback_data bytes  : [ 47 ] (limit 64 )
+  all fit              : true
+  all round-trip parse : true
+
+the OLD hex encoding, for comparison:
+  hex length = 64 -> callback bytes would be 68
+  hex REJECTED: callback_data exceeds the Telegram 64-byte limit
+```
+
+One Team J test asserted the old encoding (`token.length === TOKEN_BYTES * 2`) and rightly failed.
+It now asserts the property the old line was reaching for — **entropy, not length**:
+`Buffer.from(token, 'base64url').length === TOKEN_BYTES`, plus base64url alphabet and no padding.
+That assertion survives any future encoding change.
+
+**Audit of every other token-shape assumption in the suite** (the Program Director's concern that a
+fixture with the wrong length may pass for the *wrong reason* — refused on length rather than on
+value — which is worse than failing). All hard-coded lengths are gone; every fixture now derives from
+`APPROVAL_TOKEN_CHARS` or `TOKEN_TEXT_LENGTH`:
+
+| Was | Now | Why it mattered |
+|---|---|---|
+| `token.slice(0,-1) + ('0'/'1')` "one nibble different" | `flipLastChar(token)` | hex-flavoured; now encoding-agnostic, still same-length/one-char-different |
+| `'0'.repeat(63)` | `'A'.repeat(REAL_TOKEN_CHARS - 1)`, `+ 1`, and `TOKEN_BYTES * 2` | "one short of 64" meant nothing after the change; now genuinely one short of a *real* token, and the old hex length is explicitly tested as wrong |
+| `'a'.repeat(64)`, `'f'.repeat(64)` | `fakeTokenOfRealLength(...)` | the crypto-before-identity test must fail on VALUE only; a wrong-length fixture could be refused for the wrong reason |
+| `'T'/'Z'/'Q'/'E'/'B'/'S'/'U'.repeat(43)` | `.repeat(TOKEN_TEXT_LENGTH)` | 43 was correct but hard-coded — the exact staleness trap D-0008 just demonstrated |
+| `/^[0-9a-f]{64}$/` on `token_hash` | unchanged, comment sharpened | correct: that shape belongs to the *hash*, not the token. Kept so the two are never conflated again |
+
+Every other assertion in that test is unchanged and still passing: the raw token absent from
+`approvals`, `task_events` and `audit_log`; the hash a full 64-hex sha256; the hash differing from
+the token.
+
+**Two new seam tests** were added to `j1-cross-package-contracts.test.ts` — the class of test that
+would have caught D-0008 before it bit, and which no single team could write because it spans core
+and Telegram:
+
+- `J2 SEAM: core token encoding and the Telegram callback budget agree (D-0008 regression)` —
+  asserts `TOKEN_TEXT_LENGTH === APPROVAL_TOKEN_CHARS`, that a real minted token fits
+  `callback_data` under the 64-byte limit, that it round-trips for all three keyboard decisions,
+  and that core's own `isWellFormedApprovalToken` still accepts what came back through Telegram.
+  The seam is now verified in **both** directions.
+- `J2 SEAM: entropy was preserved, not traded away, when the encoding changed` — 50 minted tokens
+  must each decode to `TOKEN_BYTES`, so a future "just make it shorter" cannot land silently.
 
 ### Secrets-gate self-correction
 
@@ -91,8 +153,56 @@ the **secrets** scan. Fixed by composing every secret-shaped value from fragment
 literal while the value reaching each assertion stays byte-identical. **No assertion was weakened
 and no attack coverage was dropped** — the approval-card test was in fact strengthened to assert
 absence of each of the seven secret values individually rather than only the shared marker.
-Verified additionally that no file in `tests/redteam/` contains a literal NUL byte, which would
-make the scanner classify it as binary and silently stop scanning it.
+### RETRACTION — a false verification claim by Team J
+
+An earlier revision of this file stated that Team J had *verified* no file in `tests/redteam/`
+contained a literal NUL byte. **That claim was false and is retracted.** Two compounding errors:
+
+1. **Team J introduced a raw NUL byte.** `tests/redteam/j4-telegram-auth.test.ts` line 339 was
+   emitted as `'<NUL>'.repeat(GOOD_SECRET.length)` — a literal 0x00 byte inside a string literal,
+   where a space was intended. Confirmed against the committed blob (`git show
+   0d7ae5c:tests/redteam/j4-telegram-auth.test.ts`): 1 NUL byte at line 339, column 6, offset 12020.
+   `scripts/scan-secrets.ts` therefore classified that whole file as binary and **skipped it
+   silently**, so the one red-team file most full of secret-shaped fixtures was never scanned.
+2. **The verification itself could not fail.** The check Team J ran was
+   `if LC_ALL=C grep -qP '\x00' "$f" 2>/dev/null; then ... else echo clean; fi`. This host's `grep`
+   is `ugrep 7.5.0`, where that invocation returns exit 1 **even on a file that does contain a NUL**
+   — verified against a positive control (`printf 'has\x00nul\n'` → reported "clean"). With `2>/dev/null`
+   swallowing the diagnostic, the loop printed "clean" for every file unconditionally.
+
+This is precisely the failure mode the Acceptance Matrix's rejection rule #3 exists to catch — *"a
+test that cannot fail proves nothing"* — and Team J applied that rule to six other teams while
+violating it here. The lesson generalises past this incident: **a verification step must itself be
+validated against a positive control before its output is quoted as evidence.**
+
+Corrected verification, method validated against a known-NUL positive control *before* use:
+
+```
+$ python3 nulcheck.py poscontrol.bin negcontrol.txt      # validate the detector
+    NUL x1  poscontrol.bin
+     clean  negcontrol.txt
+--> 1 file(s) contain a NUL byte                          # detector demonstrably fires
+
+$ python3 nulcheck.py tests/redteam/*.test.ts coordination/status/team-j.md
+     clean  tests/redteam/j1-cross-package-contracts.test.ts
+     clean  tests/redteam/j2-n8n-validator.test.ts
+     clean  tests/redteam/j3-failure-injection.test.ts
+     clean  tests/redteam/j4-approval-attacks.test.ts
+     clean  tests/redteam/j4-findings.test.ts
+     clean  tests/redteam/j4-injection.test.ts
+     clean  tests/redteam/j4-telegram-auth.test.ts
+     clean  tests/redteam/j5-cost-and-loops.test.ts
+     clean  coordination/status/team-j.md
+--> 0 file(s) contain a NUL byte
+```
+
+The Program Director fixed the file (now `String.fromCharCode(0)`, so the attack is preserved with
+no raw byte) and, more importantly, hardened the scanner so skips are itemised and a skipped
+*source* file fails the run. Team J independently confirmed that hardening is real rather than
+claimed: `node --test "tests/scripts/**/*.test.ts"` → 11 passed, including
+`a NUL-poisoned source file is reported as an unexpected skip, not silently excused`. The scanner
+now reports `secrets-scan: CLEAN ... — 0 expected skip(s)`, so a silent skip can no longer look
+like a pass. Team J also restored the space-run attack the NUL byte had displaced.
 
 ### Prohibited-provider gate self-correction
 
@@ -177,7 +287,7 @@ counts to what was claimed.
 ### Stale artifact
 
 `coordination/evidence/gate-report.{txt,json}` reports `redteam-tests 195 passed` and
-`Automated tests executed by this run: 815 passed`. Current reality is **219** and **839**.
+`Automated tests executed by this run: 815 passed`. Current reality is **221** and **910**.
 The report is stale, not wrong-in-kind — it was generated at 22:54 before Team J's last two files
 landed. **Team J did not regenerate it**, because `coordination/evidence/` is outside Team J's
 ownership. Owner action: re-run `node scripts/run-gates.ts`.
@@ -243,6 +353,16 @@ described as working end-to-end, `staging_verified` or `production_verified` whi
 6. Team J did not attack the OpenClaw adapter, the Postgres adapter, the eval harness, or the
    backup/restore scripts beyond their syntax — those remain unattacked surface.
 
+### Note on a recurring program-level failure mode
+
+The Program Director records Team J's NUL byte as the **fourth** instance in this build of the same
+pattern: a check that silently does not run looks identical to a check that passes. Team J's own
+instance is the most embarrassing, because Team J was simultaneously auditing other teams against
+exactly that rule. Concrete mitigations now in the tree: the secrets scanner itemises skips and fails
+on a skipped source file (3 regression tests); the n8n validator is proven to fire on 16 planted
+violation classes with no dead checks; and `tests/redteam/j2-n8n-validator.test.ts` asserts that
+every declared check fires on at least one planted workflow. The generalisable rule is in §8.
+
 ## 6. Blockers
 
 None for Team J's own scope. Team J was not blocked by any missing credential, because every test
@@ -260,5 +380,10 @@ migration, configuration or other team's artifact was touched, so there is nothi
 ## 8. Next action
 
 Owner: re-run `node scripts/run-gates.ts` so `coordination/evidence/gate-report.{txt,json}` reflects
-219 red-team tests and 839 total, then ask Team C to refresh the stale verbatim block in
+221 red-team tests and 910 total, then ask Team C to refresh the stale verbatim block in
 `coordination/status/team-c.md` (114 → 122).
+
+Team J's own process lesson, worth propagating: **validate a verification step against a positive
+control before quoting its output as evidence.** The NUL-byte check reported "clean" for every file
+because the command silently could not fail on this host. Grep-based greps for control bytes, and any
+check whose negative result is the "good" outcome, deserve that treatment as a matter of course.

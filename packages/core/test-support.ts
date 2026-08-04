@@ -8,10 +8,13 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { ApprovalService } from './approval-service.ts';
+import type { RequestApprovalResult } from './approval-service.ts';
 import { fixedClock, uuidSource } from './clock.ts';
 import type { Clock, IdSource } from './clock.ts';
 import { migrate } from './migrate.ts';
 import { SqliteClient } from './sql/sqlite-client.ts';
+import { TaskService } from './task-service.ts';
 
 export const TEST_EPOCH = '2026-08-04T09:00:00.000Z';
 
@@ -64,4 +67,52 @@ export function taskInput(overrides: Record<string, unknown> = {}): Record<strin
     idempotency_key: 'tg:update:1',
     ...overrides,
   };
+}
+
+// --- Approval fixtures, shared by approval-service.test.ts and approval-token.test.ts ---
+
+export const FIXTURE_REQUESTER = 'telegram:1001';
+export const FIXTURE_APPROVER = 'telegram:2002';
+
+export const FIXTURE_APPROVAL_PAYLOAD = Object.freeze({
+  to: 'newlead@example.test',
+  subject: 'Following up',
+  body: 'Hello there',
+});
+
+export interface ApprovalFixture {
+  readonly harness: Harness;
+  readonly approvals: ApprovalService;
+  readonly taskId: string;
+}
+
+/** A harness with one high-risk email task and an ApprovalService wired to it. */
+export function createApprovalFixture(authorizedDeciders?: readonly string[]): ApprovalFixture {
+  const harness = createHarness();
+  const tasks = new TaskService({ client: harness.client, clock: harness.clock, ids: harness.ids });
+  const task = tasks.createTask(
+    taskInput({ intent: 'email', risk: 'high', operator: FIXTURE_REQUESTER }) as never,
+  );
+  const approvals = new ApprovalService({
+    client: harness.client,
+    clock: harness.clock,
+    ids: harness.ids,
+    authorizedDeciders,
+  });
+  return { harness, approvals, taskId: task.id };
+}
+
+/** Requests a standard email approval against the fixture task. */
+export function requestFixtureApproval(
+  fixture: ApprovalFixture,
+  payload: unknown = FIXTURE_APPROVAL_PAYLOAD,
+  requestedBy: string = FIXTURE_REQUESTER,
+): RequestApprovalResult {
+  return fixture.approvals.requestApproval({
+    taskId: fixture.taskId,
+    action: 'email_new_recipient',
+    description: 'send a first-contact email to newlead@example.test',
+    payload,
+    requestedBy,
+  });
 }

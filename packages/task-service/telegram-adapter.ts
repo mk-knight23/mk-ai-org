@@ -9,12 +9,21 @@
  * therefore CANNOT be an HTTP call; it is provided in-process over the SqlClient,
  * for a Telegram layer co-located with this service.
  *
- * ONE SEAM IS DELIBERATELY LEFT OPEN, not worked around: `ControlRequest` carries
- * no approval token, so an approve/reject arriving through `control()` cannot be
- * applied — this service exposes no token-less decision path, because that path
- * would be a bypass of Contract 4 for anyone who reached the port. Such a decision
- * must go to `POST /approvals/:id/decide` with the one-time token. Closing the seam
- * needs a token on `ControlRequest`, which is Team E's interface, not this one.
+ * TOKEN ENCODING (decision D-0008): core mints the one-time token as base64url, so a
+ * real token now fits Telegram's 64-byte `callback_data` and can travel in an inline
+ * keyboard button. The earlier hex encoding could not, and that seam is closed — proved
+ * end to end in telegram-adapter.test.ts, which pushes a service-minted token through
+ * Team E's `buildCallbackData` and `verifyCallback` and then spends it on the HTTP
+ * decide route. A regression guard on this side asserts the hex form of the same entropy
+ * would still overflow, so a revert fails the build rather than surfacing in production
+ * as a button that does nothing.
+ *
+ * ONE SEAM IS STILL DELIBERATELY OPEN, not worked around (blocker B-17): `ControlRequest`
+ * carries no approval token, so an approve/reject arriving through `control()` cannot be
+ * applied — this service exposes no token-less decision path, because that path would be
+ * a bypass of Contract 4 for anyone who reached the port. Such a decision must go to
+ * `POST /approvals/:id/decide` with the one-time token. Closing the seam needs a token on
+ * `ControlRequest`, which is Team E's interface, not this one.
  */
 
 import type { ApprovalRecord } from '../contracts/approval.ts';
@@ -86,7 +95,13 @@ export function createPayloadHashResolver(
   };
 }
 
-/** In-process approval lookup by token hash. Synchronous, as the interface requires. */
+/**
+ * In-process approval lookup by token hash. Synchronous, as the interface requires.
+ *
+ * The regex below guards the sha256 HASH, which is 64 hex characters and is unaffected by
+ * D-0008 — do not "fix" it to match the base64url token shape. The raw token is never
+ * stored and never reaches this function.
+ */
 export function createApprovalLookup(client: SqlClient): ApprovalLookup {
   return Object.freeze({
     findByTokenHash: (tokenHash: string): ApprovalRecord | undefined => {

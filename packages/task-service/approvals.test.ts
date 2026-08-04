@@ -5,6 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { APPROVAL_TOKEN_CHARS, isWellFormedApprovalToken } from '../core/approval-service.ts';
 import { UNRESOLVABLE_PAYLOAD_HASH } from './routes.ts';
 import {
   TEST_DECIDER,
@@ -87,11 +88,22 @@ test('a decider outside TELEGRAM_ALLOWED_USER_IDS is refused', async () => {
   });
 });
 
-test('a wrong token is refused and the approval stays pending', async () => {
+/**
+ * The forged token is built to core's real shape (D-0008 base64url,
+ * APPROVAL_TOKEN_CHARS long) and asserted well-formed BEFORE it is presented, so the
+ * refusal can only be about its value. A fixture of the wrong shape would be rejected
+ * for its length and would pass this test for the wrong reason.
+ */
+test('a wrong token of the correct shape is refused, and the approval stays pending', async () => {
   await withHarness(async (h) => {
     const g = await gate(h, 34);
+    const forged = 'A'.repeat(APPROVAL_TOKEN_CHARS);
+    assert.equal(forged.length, g.token.length, 'the forgery must match a real token length');
+    assert.equal(isWellFormedApprovalToken(forged), true, 'the forgery must be shape-valid');
+    assert.notEqual(forged, g.token);
+
     const response = await h.post(`/approvals/${g.approvalId}/decide`, {
-      token: 'f'.repeat(g.token.length),
+      token: forged,
       decision: 'approve',
       decided_by: TEST_DECIDER,
     });
@@ -100,6 +112,15 @@ test('a wrong token is refused and the approval stays pending', async () => {
     const stored = h.services.approvals.getApproval(g.approvalId);
     assert.ok(stored !== undefined);
     assert.equal(stored.state, 'pending');
+
+    // A malformed token is refused too, and never as a different reason.
+    const malformed = await h.post(`/approvals/${g.approvalId}/decide`, {
+      token: 'not-a-token',
+      decision: 'approve',
+      decided_by: TEST_DECIDER,
+    });
+    assert.equal(malformed.status, 403);
+    assert.equal(((await malformed.json()) as Record<string, unknown>).reason, 'token_mismatch');
   });
 });
 

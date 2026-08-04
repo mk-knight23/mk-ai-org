@@ -13,21 +13,22 @@ GATE-1 — Foundation verified: BLOCKED
   [BLOCKED] containers-running     no evidence file coordination/evidence/containers-running.json
 
 GATE-2 — Core services independently healthy: BLOCKED
-  [PASS   ] core-tests             122 passed, 0 failed
+  [PASS   ] core-tests             128 passed, 0 failed
   [PASS   ] gateway-tests          84 passed, 0 failed
   [PASS   ] telegram-tests         238 passed, 0 failed
   [PASS   ] reliability-tests      123 passed, 0 failed
+  [PASS   ] task-service-tests     60 passed, 0 failed
   [PASS   ] n8n-validator          36 passed, 0 failed
   [BLOCKED] service-health-live    no evidence file coordination/evidence/service-health-live.json
 
 GATE-3 — Integrated workflows working: BLOCKED
-  [PASS   ] redteam-tests          219 passed, 0 failed
+  [PASS   ] redteam-tests          221 passed, 0 failed
   [BLOCKED] e2e-telegram-task      no evidence file coordination/evidence/e2e-telegram-task.json
   [BLOCKED] e2e-provider-call      no evidence file coordination/evidence/e2e-provider-call.json
   [BLOCKED] e2e-approval           no evidence file coordination/evidence/e2e-approval.json
 
 GATE-4 — Reliability and security passed: BLOCKED
-  [PASS   ] prohibited-scan        exit=0 scanned 163 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found
+  [PASS   ] prohibited-scan        exit=0 scanned 186 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found
   [PASS   ] secrets-scan           exit=0 secrets-scan: CLEAN (/Users/mkazi/AI Automation July/mk-ai-org) — 0 expected skip(s)
   [PASS   ] scanner-tests          11 passed, 0 failed
   [BLOCKED] restart-recovery-live  no evidence file coordination/evidence/restart-recovery-live.json
@@ -39,5 +40,5 @@ GATE-5 — Production readiness: BLOCKED
   [PASS   ] evidence-index         present
   [BLOCKED] zero-p0                no evidence file coordination/evidence/zero-p0-open.json
 
-Automated tests executed by this run: 842 passed, 0 failed
+Automated tests executed by this run: 910 passed, 0 failed
 Note: a later gate cannot be treated as complete while an earlier gate is not PASS.

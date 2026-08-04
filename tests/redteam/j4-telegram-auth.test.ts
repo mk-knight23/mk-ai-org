@@ -336,7 +336,12 @@ test('J4: wrong-length and near-miss secrets are all rejected', () => {
     GOOD_SECRET.split('').reverse().join(''),
     Buffer.from(GOOD_SECRET).toString('base64'),
     'a'.repeat(GOOD_SECRET.length),
+    // An all-NUL header of the right length. Built with String.fromCharCode so no raw
+    // NUL byte enters this source file — a literal one makes the secrets scanner treat
+    // the whole file as binary and skip it silently. That happened here once; see the
+    // self-correction note in coordination/status/team-j.md.
     String.fromCharCode(0).repeat(GOOD_SECRET.length),
+    ' '.repeat(GOOD_SECRET.length), // all-space run of the right length
   ];
   for (const attack of attacks) {
     const result = validateSecretHeader(headers(attack), GOOD_SECRET);

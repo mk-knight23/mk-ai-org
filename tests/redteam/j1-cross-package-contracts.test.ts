@@ -12,6 +12,7 @@
  * escaping it.
  */
 
+import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -56,7 +57,20 @@ import {
   SIMPLE_COMMANDS,
   parseCommand,
 } from '../../packages/telegram/command-parser.ts';
-import { APPROVAL_DECISIONS } from '../../packages/telegram/approval-card.ts';
+import {
+  APPROVAL_DECISIONS,
+  TELEGRAM_CALLBACK_DATA_MAX_BYTES,
+  TOKEN_TEXT_LENGTH,
+  buildCallbackData,
+  parseCallbackData,
+} from '../../packages/telegram/approval-card.ts';
+import {
+  APPROVAL_TOKEN_CHARS,
+  APPROVAL_TOKEN_MAX_BYTES,
+  isWellFormedApprovalToken,
+  mintApprovalToken,
+} from '../../packages/core/approval-service.ts';
+import { TOKEN_BYTES } from '../../packages/contracts/approval.ts';
 import { CONTROL_KINDS, REPORT_KINDS } from '../../packages/telegram/dispatcher.ts';
 
 import { ALIAS_MODEL_CHAINS, ALIAS_ROUTES, chainFor } from '../../packages/gateway/alias-routes.ts';
@@ -568,6 +582,66 @@ test('J2: the event types the core service writes are all declared in EVENT_TYPE
     }
   } finally {
     h.dispose();
+  }
+});
+
+test('J2 SEAM: core token encoding and the Telegram callback budget agree (D-0008 regression)', () => {
+  // The defect this guards: core minted a 64-hex token while Telegram caps callback_data
+  // at 64 bytes including an action prefix, so a core-minted approval could not travel
+  // in the button that was supposed to approve it. Both sides were individually correct
+  // and could not be joined — the seam class of defect no single team owns.
+  assert.equal(
+    TOKEN_TEXT_LENGTH,
+    APPROVAL_TOKEN_CHARS,
+    'the Telegram layer and core disagree about how many characters an approval token has',
+  );
+
+  // A real core-minted token must fit, with the prefix, inside Telegram's limit.
+  const token = mintApprovalToken();
+  assert.equal(token.length, APPROVAL_TOKEN_CHARS);
+  assert.equal(
+    Buffer.from(token, 'base64url').length,
+    TOKEN_BYTES,
+    'the minted token does not carry TOKEN_BYTES of entropy',
+  );
+  const callbackData = buildCallbackData('approve', token);
+  assert.ok(
+    Buffer.byteLength(callbackData, 'utf8') <= TELEGRAM_CALLBACK_DATA_MAX_BYTES,
+    `callback_data is ${Buffer.byteLength(callbackData, 'utf8')} bytes, over the ${TELEGRAM_CALLBACK_DATA_MAX_BYTES}-byte Telegram limit`,
+  );
+
+  // And it must survive the round trip, for every decision the keyboard offers.
+  for (const decision of APPROVAL_DECISIONS) {
+    const parsed = parseCallbackData(buildCallbackData(decision, token));
+    assert.equal(parsed.ok, true, `callback_data for "${decision}" does not parse back`);
+    assert.equal(parsed.ok === true && parsed.token, token);
+    assert.equal(parsed.ok === true && parsed.decision, decision);
+  }
+
+  // And core must still recognise the token that came back through Telegram, so the
+  // seam is verified in BOTH directions rather than just outbound.
+  assert.ok(
+    isWellFormedApprovalToken(token),
+    'core rejects the shape of a token that round-tripped through Telegram callback_data',
+  );
+  assert.ok(
+    Buffer.byteLength(token, 'utf8') <= APPROVAL_TOKEN_MAX_BYTES,
+    `a minted token is ${Buffer.byteLength(token, 'utf8')} bytes, over core's own ${APPROVAL_TOKEN_MAX_BYTES}-byte budget`,
+  );
+});
+
+test('J2 SEAM: entropy was preserved, not traded away, when the encoding changed', () => {
+  // The wrong fix for D-0008 would have been truncating the hex token to fit. Assert the
+  // token still carries the full TOKEN_BYTES so a future "just make it shorter" cannot land.
+  for (let i = 0; i < 50; i += 1) {
+    const token = mintApprovalToken();
+    assert.equal(
+      Buffer.from(token, 'base64url').length,
+      TOKEN_BYTES,
+      'entropy was traded away to satisfy a formatting constraint',
+    );
+    assert.match(token, /^[A-Za-z0-9_-]+$/, 'token is not base64url');
+    assert.equal(token.includes('='), false, 'token carries base64 padding');
   }
 });
 

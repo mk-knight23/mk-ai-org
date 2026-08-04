@@ -108,6 +108,38 @@ record documenting the fix tripped the gate it described. Test the detector agai
 not only against the code it guards — and make a skip louder than a pass, because a silent skip is
 the one outcome that looks exactly like success.
 
+## The sharpest lesson of this build: validate the detector before trusting its verdict
+
+Team J reported that no file in `tests/redteam/` contained a NUL byte. One did — in the file densest
+in secret-shaped fixtures, which my secrets scanner was therefore skipping entirely. The reason its
+check passed is the part worth keeping:
+
+```
+$ grep --version
+ugrep 7.5.0
+
+$ printf 'has\000nul\n' > nultest.bin
+$ grep -qP '\x00' nultest.bin && echo DETECTED || echo "reported clean"
+reported clean          # ← the file DOES contain a NUL
+```
+
+On this host `grep -qP '\x00'` returns non-zero **even for a file containing a NUL**, so with stderr
+suppressed the loop reported "clean" for every file unconditionally. **The verification could not
+fail.** That is rejection rule 3 — a test that cannot fail proves nothing — violated by the auditor
+who was applying it to six other teams.
+
+A detector that does work here, for anyone repeating the check:
+
+```bash
+LC_ALL=C tr -d '\000' < "$f" | cmp -s - "$f" || echo "NUL present in $f"
+```
+
+The generalisable rule, now applied throughout: **before trusting a detector's clean verdict, run it
+against a positive control that it must flag.** Every scanner in this repo has tests that plant a
+violation and assert it is caught, and that is exactly why they can be believed. A grep in a shell
+loop had no such test, so it silently became a no-op — and the failure mode of a broken detector is
+indistinguishable from success.
+
 ## Rejection rules the QA Director applies
 
 1. "The container starts" is not a passing service check.

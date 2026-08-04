@@ -25,7 +25,7 @@ Build the authoritative data layer: production Postgres DDL, a single-source dua
 | File | Purpose |
 | --- | --- |
 | `task-service.ts` + `task-repository.ts` | Deterministic state owner. `createTask` idempotent on `idempotency_key`; `transition` rejects anything absent from `LEGAL_TRANSITIONS` with `IllegalTransitionError` naming both states; state change + `task.state_changed` event + `audit_log` row are one transaction; optimistic concurrency via `UPDATE … WHERE state = ?` asserting `changes === 1` (loser gets `TransitionConflictError`); `recordCost` appends to `cost_ledger` and increments `tasks.spent_usd` atomically; entering `running` past `min(task.max_iterations, BUDGET.MAX_AGENT_ITERATIONS)` walks the two legal edges `queued → failed → quarantined` with the cap reason audited. |
-| `approval-service.ts` | 32-byte `crypto.randomBytes` token returned once, only `sha256(token)` stored; `payload_hash` = sha256 of canonical JSON. `decide()` returns a discriminated result using `ApprovalFailureReason` for every rejection: `not_found`, `already_decided` (replay), `expired` (contract TTL), `token_mismatch` (`crypto.timingSafeEqual`), `payload_mismatch`, `unauthorized_user`, `self_approval`. `consume()` moves approved → consumed exactly once. `expireStale()` sweeps elapsed TTLs. |
+| `approval-service.ts` | 32-byte `crypto.randomBytes` token, **base64url** encoded per decision record D-0008 (43 characters, so it fits Telegram's 64-byte `callback_data`; hex needed 64 and could not travel in an inline-keyboard button). `TOKEN_BYTES` unchanged, so entropy is unchanged at 256 bits — the encoding is shorter, not truncated, and a test decodes the token back to 32 bytes to prove it. Token returned once, only `sha256(token)` stored; `payload_hash` = sha256 of canonical JSON. `decide()` returns a discriminated result using `ApprovalFailureReason` for every rejection: `not_found`, `already_decided` (replay), `expired` (contract TTL), `token_mismatch` (`crypto.timingSafeEqual`), `payload_mismatch`, `unauthorized_user`, `self_approval`. `consume()` moves approved → consumed exactly once. `expireStale()` sweeps elapsed TTLs. |
 | `canonical-json.ts` | Real canonicaliser: recursively sorted object keys, preserved array order, no insignificant whitespace, `undefined` handled, non-finite numbers / bigint / functions refused rather than coerced. |
 | `memory-service.ts` + `memory-policy.ts` | Insert / retrieve / correct / soft-delete with provenance, confidence (0..1, CHECK-enforced), sensitivity, retention. Scoping invariants live in the SQL predicate, not in post-filtering. Corrections insert version+1 and stamp `corrected_at` + `superseded_by`; `history()` walks the chain. `searchSimilar()` exists but **always throws `NotSupportedError`** — it deliberately refuses to fall back to substring matching. `countMissingEmbeddings(project)` makes "is semantic retrieval ready?" measurable; it currently returns the full live count for every project. `EMBEDDING_DIMENSIONS = 1024` mirrors the DDL and is asserted equal to it. |
 | `event-store.ts` | Append-only event + audit writer. `ON CONFLICT (idempotency_key) DO NOTHING` makes replay a genuine no-op and returns the stored envelope. |
@@ -44,34 +44,34 @@ cd "/Users/mkazi/AI Automation July/mk-ai-org" && node --test "packages/core/**/
 ### VERBATIM final test output (tail)
 
 ```
-✔ foreign keys are enforced by default (0.427125ms)
-✔ createTask persists the task in state received with zero spend (43.901792ms)
-✔ createTask is idempotent: the same idempotency key returns the same task and one row (10.78225ms)
-✔ createTask writes the task.received event and its audit row together (3.649208ms)
-✔ an illegal transition is rejected and names both states (4.960042ms)
-✔ a legal transition updates state and appends event plus audit in one unit (4.978625ms)
-✔ transition on an unknown task id throws TaskNotFoundError (3.582125ms)
-✔ two concurrent transitions from the same observed state: exactly one succeeds (5.960292ms)
-✔ the losing concurrent transition leaves no event or audit row behind (4.881708ms)
-✔ entering running consumes exactly one iteration (4.98425ms)
-✔ entering running past the iteration cap quarantines the task with an audit reason (7.126ms)
-✔ the iteration cap is the stricter of the task cap and BUDGET.MAX_AGENT_ITERATIONS (0.150542ms)
-✔ recordCost appends to the ledger and increments spent_usd atomically (4.722083ms)
-✔ recordCost emits a cost.recorded event without leaking token counts as secrets (3.596875ms)
-✔ recordCost against an unknown task throws and writes no ledger row (2.629958ms)
-✔ a failure transition records the reason in tasks.failure (2.880625ms)
-✔ terminal states accept no further transitions (3.85375ms)
-ℹ tests 122
+✔ foreign keys are enforced by default (0.498333ms)
+✔ createTask persists the task in state received with zero spend (10.911167ms)
+✔ createTask is idempotent: the same idempotency key returns the same task and one row (3.56925ms)
+✔ createTask writes the task.received event and its audit row together (2.942792ms)
+✔ an illegal transition is rejected and names both states (3.209459ms)
+✔ a legal transition updates state and appends event plus audit in one unit (3.496416ms)
+✔ transition on an unknown task id throws TaskNotFoundError (2.537459ms)
+✔ two concurrent transitions from the same observed state: exactly one succeeds (3.584791ms)
+✔ the losing concurrent transition leaves no event or audit row behind (3.206583ms)
+✔ entering running consumes exactly one iteration (2.78075ms)
+✔ entering running past the iteration cap quarantines the task with an audit reason (4.48475ms)
+✔ the iteration cap is the stricter of the task cap and BUDGET.MAX_AGENT_ITERATIONS (0.108375ms)
+✔ recordCost appends to the ledger and increments spent_usd atomically (2.949042ms)
+✔ recordCost emits a cost.recorded event without leaking token counts as secrets (2.348125ms)
+✔ recordCost against an unknown task throws and writes no ledger row (2.018042ms)
+✔ a failure transition records the reason in tasks.failure (2.067834ms)
+✔ terminal states accept no further transitions (2.355541ms)
+ℹ tests 128
 ℹ suites 0
-ℹ pass 122
+ℹ pass 128
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 376.297542
+ℹ duration_ms 444.992209
 ```
 
-**122 tests, 122 pass, 0 fail, 0 skipped, 0 todo.** Full transcript of all 130 lines is reproducible with the command above. Block regenerated from a fresh run after the pgvector work; timings are from that run, not hand-edited.
+**128 tests, 128 pass, 0 fail, 0 skipped, 0 todo.** Full transcript of all 136 lines is reproducible with the command above. Block regenerated from a fresh run after the D-0008 base64url token change; timings are from that run, not hand-edited.
 
 ### C5 mandatory reliability items — all present and passing
 | Required item | Test |
@@ -83,6 +83,9 @@ cd "/Users/mkazi/AI Automation July/mk-ai-org" && node --test "packages/core/**/
 | Restart recovery | `restart recovery: an in-flight task is readable in its last persisted state after reopen` — closes the handle, reopens the same file, asserts state `running`, iterations, spend, event count, row counts and a full-database fingerprint, then resumes the task legally |
 | Transaction rollback leaves no partial rows | `a throw inside a transaction leaves NO partial rows from that transaction` (+ `an idempotency-key collision inside a transaction rolls the whole unit back`) |
 | Approval replay blocked | `replaying a spent token on an already-decided approval is refused` |
+| Token fits the Telegram seam (D-0008) | `a minted token fits a Telegram callback payload, and a hex token would not` — budget derived from the 64-byte limit minus a conservative prefix reserve, and the test asserts a hex token *would* blow it so a revert fails the build |
+| Encoding change did not cost entropy | `base64url encoding preserves the full 32 bytes of entropy and is not a truncation` |
+| `token_hash` persistence unaffected | `the token_hash column still stores a 64-character sha256 hex digest, not the token` + `the token_hash CHECK constraint rejects a raw token written into the hash column` |
 | Self-approval blocked | `self-approval by the requester is refused` (+ DB-level `the database itself refuses a self-approval row`) |
 | Payload tamper blocked | `a payload changed after the request is refused as payload_mismatch` (+ `consume refuses a payload that changed between approval and execution`) |
 | Memory scope isolation | `a query for one project never returns another project rows`, `a substring query cannot leak across the project boundary` |
@@ -102,7 +105,7 @@ cd "/Users/mkazi/AI Automation July/mk-ai-org" && node --test "packages/core/**/
 - Line counts: largest file `reliability.test.ts` at 396 lines; all files < 400.
 - Erasable-syntax scan: no `enum`, no `namespace`, no decorators, no parameter properties.
 - Import scan: every relative import carries an explicit `.ts` extension; no non-`node:` static imports anywhere (the only dynamic import is the documented lazy `import('pg')`).
-- Prohibited-provider scan using `findProhibitedMatches` from `packages/contracts/models.ts` over all 27 files in `packages/core`: **0 matches**.
+- Prohibited-provider scan using `findProhibitedMatches` from `packages/contracts/models.ts` over all 28 files in `packages/core`: **0 matches**.
 - Frozen files untouched: `git status --porcelain` shows no modification to root `package.json`, `.env.example`, `.gitignore` or `packages/contracts/*`.
 
 ## Not verified

@@ -19,9 +19,13 @@ import { ApprovalService } from '../../packages/core/approval-service.ts';
 import { TaskService } from '../../packages/core/task-service.ts';
 import { createHarness, taskInput } from '../../packages/core/test-support.ts';
 import type { Harness } from '../../packages/core/test-support.ts';
+import { Buffer } from 'node:buffer';
 import { APPROVAL_TTL_SECONDS, TOKEN_BYTES } from '../../packages/contracts/approval.ts';
+import { APPROVAL_TOKEN_CHARS } from '../../packages/core/approval-service.ts';
 import { canonicalHash } from '../../packages/core/canonical-json.ts';
 import {
+  TELEGRAM_CALLBACK_DATA_MAX_BYTES,
+  TOKEN_TEXT_LENGTH,
   buildCallbackData,
   parseCallbackData,
   verifyCallback,
@@ -53,6 +57,26 @@ function fixture(options: { readonly authorizedDeciders?: readonly string[] } = 
       : { authorizedDeciders: options.authorizedDeciders }),
   });
   return { h, approvals, taskId: task.id };
+}
+
+/**
+ * Token shape is DERIVED from the contracts, never hard-coded. Decision D-0008 changed
+ * the encoding from 64 hex chars to 43 base64url chars because a hex token could not fit
+ * in Telegram's 64-byte callback_data. Hard-coded lengths are exactly how a fixture goes
+ * stale and starts passing for the wrong reason, so nothing below spells a number.
+ */
+const REAL_TOKEN_CHARS = APPROVAL_TOKEN_CHARS;
+
+/** A same-length token differing in exactly one character, encoding-agnostic. */
+function flipLastChar(token: string): string {
+  const last = token.slice(-1);
+  const replacement = last === 'A' ? 'B' : 'A';
+  return token.slice(0, -1) + replacement;
+}
+
+/** A syntactically valid but never-issued token of exactly the right length. */
+function fakeTokenOfRealLength(fill: string): string {
+  return fill.repeat(REAL_TOKEN_CHARS).slice(0, REAL_TOKEN_CHARS);
 }
 
 const CHEAP_PAYLOAD = Object.freeze({ commit: 'abc123', target: 'staging', spend_usd: 0.02 });
@@ -417,14 +441,24 @@ test('J4: a forged token of the right length but the wrong value is refused', ()
   const f = fixture();
   try {
     const { approval, token } = request(f);
+    // Every forgery is derived from the REAL token's length, so each one is the same
+    // length as a genuine token and can only be refused on VALUE. A fixture with the
+    // wrong length would be refused for the wrong reason and prove nothing.
     const forgeries = [
       '0'.repeat(token.length),
       'f'.repeat(token.length),
-      token.slice(0, -1) + (token.endsWith('0') ? '1' : '0'), // one nibble different
+      flipLastChar(token), // exactly one character different, same length
       token.slice(1) + token.slice(0, 1), // rotated
       token.toUpperCase(),
       token.split('').reverse().join(''),
     ];
+    for (const forged of forgeries) {
+      assert.equal(
+        forged.length,
+        token.length,
+        `forgery fixture is the wrong length, so it would be refused for the wrong reason: ${forged}`,
+      );
+    }
     for (const forged of forgeries) {
       if (forged === token) continue;
       const outcome = f.approvals.decide({
@@ -447,7 +481,18 @@ test('J4: an empty, whitespace, or wrong-length token is refused', () => {
   const f = fixture();
   try {
     const { approval } = request(f);
-    for (const bad of ['', ' ', '\n', 'a', 'deadbeef', 'x'.repeat(1000), '0'.repeat(63)]) {
+    const wrongLength = [
+      '',
+      ' ',
+      '\n',
+      'a',
+      'deadbeef',
+      'x'.repeat(1000),
+      'A'.repeat(REAL_TOKEN_CHARS - 1), // one character short of a real token
+      'A'.repeat(REAL_TOKEN_CHARS + 1), // one character too long
+      'A'.repeat(TOKEN_BYTES * 2), // the OLD hex length, now wrong
+    ];
+    for (const bad of wrongLength) {
       const outcome = f.approvals.decide({
         approvalId: approval.id,
         token: bad,
@@ -492,7 +537,7 @@ test('J4: an unknown approval id yields not_found and reveals nothing else', () 
   try {
     const outcome = f.approvals.decide({
       approvalId: '00000000-0000-4000-8000-000000000000',
-      token: 'a'.repeat(64),
+      token: fakeTokenOfRealLength('a'),
       payloadAtDecisionTime: CHEAP_PAYLOAD,
       decidedBy: OPERATOR,
       decision: 'approve',
@@ -559,7 +604,7 @@ test('J4: the cryptographic checks run BEFORE the identity checks', () => {
     const { approval } = request(f);
     const outcome = f.approvals.decide({
       approvalId: approval.id,
-      token: 'f'.repeat(64),
+      token: fakeTokenOfRealLength('f'),
       payloadAtDecisionTime: CHEAP_PAYLOAD,
       decidedBy: 'tg:999888777', // also unauthorized
       decision: 'approve',
@@ -589,12 +634,33 @@ test('J4: the raw token never reaches the database — a dump yields nothing usa
       assert.equal(eventDump.includes(token), false, `the raw token was logged into ${table}`);
     }
 
-    // Only the hash is stored, and it is a full sha256.
+    // Only the hash is stored, and it is a full sha256 hex digest. This 64-hex shape
+    // belongs to the HASH, not to the token — do not let the two be confused again.
     assert.match(approval.token_hash, /^[0-9a-f]{64}$/);
     assert.notEqual(approval.token_hash, token);
 
-    // The token itself must have full entropy from the frozen contract.
-    assert.equal(token.length, TOKEN_BYTES * 2, 'token is not TOKEN_BYTES of hex');
+    // 32 bytes of entropy, base64url-encoded (decision D-0008). Assert the decoded
+    // secret, not the string length — that is what TOKEN_BYTES actually promises, and
+    // it survives a future encoding change.
+    assert.equal(
+      Buffer.from(token, 'base64url').length,
+      TOKEN_BYTES,
+      'token is not TOKEN_BYTES of entropy',
+    );
+    assert.match(token, /^[A-Za-z0-9_-]+$/, 'token is not base64url');
+    assert.equal(token.includes('='), false, 'token carries padding');
+
+    // Guard against the seam defect D-0008 fixed: the token must be short enough to
+    // travel in a Telegram inline-keyboard button. A core-minted token that cannot
+    // reach the operator is an approval flow that cannot be joined.
+    assert.doesNotThrow(
+      () => buildCallbackData('approve', token),
+      'a core-minted token does not fit in Telegram callback_data',
+    );
+    assert.ok(
+      Buffer.byteLength(buildCallbackData('approve', token), 'utf8') <=
+        TELEGRAM_CALLBACK_DATA_MAX_BYTES,
+    );
   } finally {
     f.h.dispose();
   }
@@ -634,7 +700,7 @@ test('J4: the raw payload is not written to the event log — only its hash', ()
 // ---------------------------------------------------------------------------
 
 test('J4: a tampered callback_data is refused before any store lookup', () => {
-  const token = 'T'.repeat(43);
+  const token = 'T'.repeat(TOKEN_TEXT_LENGTH);
   const good = buildCallbackData('approve', token);
   const tampered = [
     good.replace('|a|', '|x|'), // unknown decision code
@@ -684,7 +750,7 @@ test('J4: a non-string callback_data cannot crash or bypass verification', () =>
 
 test('J4: an unknown token in a well-formed callback yields not_found, not a decision', () => {
   const verdict = verifyCallback({
-    callbackData: buildCallbackData('approve', 'Z'.repeat(43)),
+    callbackData: buildCallbackData('approve', 'Z'.repeat(TOKEN_TEXT_LENGTH)),
     actorUserId: TEST_OPERATOR,
     allowlist: [TEST_OPERATOR],
     store: { findByTokenHash: () => undefined },
@@ -695,7 +761,7 @@ test('J4: an unknown token in a well-formed callback yields not_found, not a dec
 });
 
 test('J4: the callback layer refuses an already-decided and an expired record', () => {
-  const token = 'Q'.repeat(43);
+  const token = 'Q'.repeat(TOKEN_TEXT_LENGTH);
   const base = { token, requested_by: 'worker:opencode' };
 
   for (const [state, expected] of [
@@ -718,7 +784,7 @@ test('J4: the callback layer refuses an already-decided and an expired record', 
 });
 
 test('J4: the callback layer refuses a record whose expiry has passed', () => {
-  const token = 'E'.repeat(43);
+  const token = 'E'.repeat(TOKEN_TEXT_LENGTH);
   const record = makeApprovalRecord({ token, expires_at: new Date(1_000).toISOString() });
   const verdict = verifyCallback({
     callbackData: buildCallbackData('approve', token),
@@ -732,7 +798,7 @@ test('J4: the callback layer refuses a record whose expiry has passed', () => {
 });
 
 test('J4: the callback layer refuses an unparseable expires_at rather than allowing it', () => {
-  const token = 'B'.repeat(43);
+  const token = 'B'.repeat(TOKEN_TEXT_LENGTH);
   const record = { ...makeApprovalRecord({ token }), expires_at: 'not-a-date' };
   const verdict = verifyCallback({
     callbackData: buildCallbackData('approve', token),
@@ -746,7 +812,7 @@ test('J4: the callback layer refuses an unparseable expires_at rather than allow
 });
 
 test('J4: the callback layer refuses self-approval', () => {
-  const token = 'S'.repeat(43);
+  const token = 'S'.repeat(TOKEN_TEXT_LENGTH);
   const record = makeApprovalRecord({ token, requested_by: TEST_OPERATOR });
   const verdict = verifyCallback({
     callbackData: buildCallbackData('approve', token),
@@ -762,7 +828,7 @@ test('J4: the callback layer refuses self-approval', () => {
 test('J4: callback_data never carries the payload, the action, or the task id', () => {
   // Everything an attacker could tamper with must be looked up server-side from the
   // token, so a modified button cannot change what is approved.
-  const data = buildCallbackData('approve', 'T'.repeat(43));
+  const data = buildCallbackData('approve', 'T'.repeat(TOKEN_TEXT_LENGTH));
   const parsed = parseCallbackData(data);
   assert.equal(parsed.ok, true);
   assert.deepEqual(Object.keys(parsed as object).sort(), ['decision', 'ok', 'token']);

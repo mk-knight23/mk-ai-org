@@ -10,9 +10,20 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { verifyCallback } from '../telegram/approval-card.ts';
-import { buildCallbackData } from '../telegram/approval-card.ts';
+import { TOKEN_BYTES } from '../contracts/approval.ts';
+import {
+  APPROVAL_TOKEN_CHARS,
+  APPROVAL_TOKEN_MAX_BYTES,
+  isWellFormedApprovalToken,
+} from '../core/approval-service.ts';
+import {
+  TELEGRAM_CALLBACK_DATA_MAX_BYTES,
+  buildCallbackData,
+  parseCallbackData,
+  verifyCallback,
+} from '../telegram/approval-card.ts';
 import { UNRESOLVABLE_PAYLOAD_HASH } from './routes.ts';
 import {
   createApprovalLookup,
@@ -186,40 +197,146 @@ test('the in-process ApprovalLookup finds a core-issued approval by its token ha
   });
 });
 
+/** Mints a real approval through the service and returns its one-time token. */
+async function mintToken(h: Harness, updateId: number): Promise<{ token: string; taskId: string }> {
+  const created = await h.post('/tasks', {
+    id: `event-${updateId}`,
+    type: 'task.received',
+    idempotency_key: `telegram:update:${updateId}`,
+    task_id: null,
+    actor: TEST_OPERATOR,
+    occurred_at: new Date().toISOString(),
+    payload: { goal: 'send the tuition reply', intent: 'email', source: 'telegram' },
+  });
+  const body = (await created.json()) as Record<string, unknown>;
+  return { token: String(body.approval_token), taskId: String(body.task_id) };
+}
+
 /**
- * A real cross-package incompatibility, asserted rather than described: core's
- * ApprovalService mints a 64-character HEX token, while the Telegram inline
- * keyboard requires a 43-character base64url token to fit Telegram's 64-byte
- * callback_data limit. A core-issued token therefore cannot travel in a callback
- * button at all. Both sides are owned elsewhere, so this test pins the defect
- * instead of papering over it — see coordination/status/task-service.md.
+ * The live guarantee that replaced this package's earlier canary.
+ *
+ * Decision D-0008: core mints the same 32 `randomBytes` as base64url instead of hex.
+ * TOKEN_BYTES is unchanged, so entropy is unchanged at 256 bits — only the encoding is
+ * denser, and those saved characters are what let a real token ride inside Telegram's
+ * callback_data. Every budget below is DERIVED from the transport limit and from core's
+ * own derived constants; nothing hard-codes 43 or 47, so widening TOKEN_BYTES or the
+ * action prefix re-evaluates this test rather than silently invalidating it.
  */
-test('a core-issued hex token cannot fit Telegram callback data (recorded incompatibility)', async () => {
+test('a core-minted token fits Telegram callback data', async () => {
   await withHarness(async (h) => {
-    const created = await h.post('/tasks', {
-      id: 'event-904',
-      type: 'task.received',
-      idempotency_key: 'telegram:update:904',
-      task_id: null,
-      actor: TEST_OPERATOR,
-      occurred_at: new Date().toISOString(),
-      payload: { goal: 'send the tuition reply', intent: 'email', source: 'telegram' },
-    });
-    const token = String(((await created.json()) as Record<string, unknown>).approval_token);
-    assert.equal(token.length, 64);
-    assert.match(token, /^[0-9a-f]{64}$/);
+    const { token } = await mintToken(h, 904);
 
-    assert.throws(() => buildCallbackData('approve', token), /64-byte limit/);
+    // Shape comes from core's derived constant, not from a literal in this file.
+    assert.equal(isWellFormedApprovalToken(token), true);
+    assert.equal(token.length, APPROVAL_TOKEN_CHARS);
+    assert.ok(Buffer.byteLength(token, 'utf8') <= APPROVAL_TOKEN_MAX_BYTES);
 
-    // And the verifier refuses the oversized data rather than half-accepting it.
+    // Entropy is pinned on this side of the seam too: it decodes back to 32 bytes.
+    assert.equal(Buffer.from(token, 'base64url').byteLength, TOKEN_BYTES);
+
+    // It fits a real callback payload, built by Team E's own function.
+    const callbackData = buildCallbackData('approve', token);
+    assert.ok(
+      Buffer.byteLength(callbackData, 'utf8') <= TELEGRAM_CALLBACK_DATA_MAX_BYTES,
+      'a real token must fit the transport limit',
+    );
+
+    // And it survives the round trip, so the button carries a usable token.
+    const parsed = parseCallbackData(callbackData);
+    assert.equal(parsed.ok, true);
+    if (parsed.ok) {
+      assert.equal(parsed.token, token);
+      assert.equal(parsed.decision, 'approve');
+    }
+  });
+});
+
+/**
+ * REGRESSION GUARD for D-0008, kept deliberately on this side of the seam as well as
+ * Team C's: either package could regress independently. If core ever returns to hex,
+ * this build fails here instead of the defect resurfacing in production as "the approval
+ * button does nothing". The hex form is derived from a REAL minted token's own bytes, so
+ * it is the same entropy in the other encoding — not a synthetic string.
+ */
+test('a hex encoding of the same entropy would exceed the callback budget', async () => {
+  await withHarness(async (h) => {
+    const { token } = await mintToken(h, 905);
+    const sameEntropyAsHex = Buffer.from(token, 'base64url').toString('hex');
+
+    assert.equal(Buffer.from(sameEntropyAsHex, 'hex').byteLength, TOKEN_BYTES, 'same entropy');
+    assert.ok(
+      Buffer.byteLength(sameEntropyAsHex, 'utf8') > APPROVAL_TOKEN_MAX_BYTES,
+      'hex of 32 bytes must not fit the token budget',
+    );
+    assert.equal(isWellFormedApprovalToken(sameEntropyAsHex), false);
+    assert.throws(() => buildCallbackData('approve', sameEntropyAsHex), /64-byte limit/);
+
+    // Forced into a payload anyway, the verifier refuses it rather than half-accepting.
     const verdict = verifyCallback({
-      callbackData: ['1', 'a', token].join('|'),
+      callbackData: ['1', 'a', sameEntropyAsHex].join('|'),
       actorUserId: TEST_DECIDER,
       allowlist: [TEST_OPERATOR, TEST_DECIDER],
       store: createApprovalLookup(h.services.client),
       now: new Date(),
     });
     assert.equal(verdict.ok, false);
+  });
+});
+
+/**
+ * The end-to-end pass-through the incompatibility used to make impossible: a token this
+ * service minted, carried in a real callback payload, verified by Team E's verifier
+ * against this service's own payload-hash resolver — including the tampered case.
+ */
+test('a real token passes end to end through the adapter, callback data and verifier', async () => {
+  await withHarness(async (h) => {
+    const { token } = await mintToken(h, 906);
+    const lookup = createApprovalLookup(h.services.client);
+    const resolve = createPayloadHashResolver(clientFor(h));
+
+    const found = lookup.findByTokenHash(createHash('sha256').update(token, 'utf8').digest('hex'));
+    assert.ok(found !== undefined);
+
+    const verdict = verifyCallback({
+      callbackData: buildCallbackData('approve', token),
+      actorUserId: TEST_DECIDER,
+      allowlist: [TEST_OPERATOR, TEST_DECIDER],
+      store: lookup,
+      now: new Date(),
+      currentPayloadHash: await resolve(found.task_id),
+    });
+    assert.equal(verdict.ok, true);
+    if (verdict.ok) assert.equal(verdict.record.id, found.id);
+
+    // The decision still has to be spent through the token-bearing HTTP route.
+    const decided = await h.post(`/approvals/${found.id}/decide`, {
+      token,
+      decision: 'approve',
+      decided_by: TEST_DECIDER,
+    });
+    assert.equal(decided.status, 200);
+    assert.equal(((await decided.json()) as Record<string, unknown>).state, 'approved');
+
+    // Swap what would run, and the same verifier refuses the same button.
+    const { token: second } = await mintToken(h, 907);
+    const secondFound = lookup.findByTokenHash(
+      createHash('sha256').update(second, 'utf8').digest('hex'),
+    );
+    assert.ok(secondFound !== undefined);
+    h.services.client.run('UPDATE tasks SET goal = ? WHERE id = ?', [
+      'email somebody else entirely',
+      secondFound.task_id,
+    ]);
+    const swapped = verifyCallback({
+      callbackData: buildCallbackData('approve', second),
+      actorUserId: TEST_DECIDER,
+      allowlist: [TEST_OPERATOR, TEST_DECIDER],
+      store: lookup,
+      now: new Date(),
+      currentPayloadHash: await resolve(secondFound.task_id),
+    });
+    assert.equal(swapped.ok, false);
+    if (!swapped.ok) assert.equal(swapped.reason, 'payload_mismatch');
   });
 });
 

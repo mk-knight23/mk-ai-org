@@ -29,7 +29,7 @@ tested packages rather than reimplementing them.
 | `probes.ts` | 81 | Host metrics (`statfs`/`os`) and the self-check short circuit for the health aggregate. |
 | `telegram-adapter.ts` | 223 | Satisfies `dispatcher.ts`'s `TaskService`, `ApprovalLookup` and `currentPayloadHash`. |
 | `test-support.ts` | 199 | Harness: real listener, real on-disk SQLite, real `fetch`. |
-| `*.test.ts` (6 files) | 1,253 | 58 tests. |
+| `*.test.ts` (6 files) | 1,381 | 60 tests. |
 
 Zero npm dependencies. Node stdlib only (`node:http`, `node:crypto`, `node:sqlite`, `node:fs`,
 `node:os`, `node:test`, `node:assert/strict`). Erasable TypeScript syntax only; every relative
@@ -101,82 +101,85 @@ default; `http-surface.test.ts` enumerates the table itself, so a new route cann
 
 ```
 $ cd "/Users/mkazi/AI Automation July/mk-ai-org" && node --test "packages/task-service/**/*.test.ts"
-✔ a different allowlisted operator can approve, and the decision is recorded (70.9665ms)
-✔ the requester cannot decide their own approval (30.624125ms)
-✔ a decider outside TELEGRAM_ALLOWED_USER_IDS is refused (22.669833ms)
-✔ a wrong token is refused and the approval stays pending (36.145167ms)
-✔ approving one payload approves nothing else: a changed goal is a payload_mismatch (21.19725ms)
-✔ a token is single use: the second decision is refused (24.551ms)
-✔ payload-hash returns the FULL bound hash and reports a match (18.114166ms)
-✔ payload-hash fails closed for an unknown approval id (11.546875ms)
-✔ payload-hash reports a mismatch once the underlying task changes (21.681542ms)
-✔ POST /approvals binds to the stored task, not to a caller-supplied payload (24.120625ms)
-✔ POST /approvals refuses an action outside ACTIONS_REQUIRING_APPROVAL (16.260959ms)
-✔ every required name is missing-checked, one at a time (1.898667ms)
-✔ TELEGRAM_ALLOWED_USER_IDS must be DEFINED but may be empty (1.143167ms)
-✔ the service reads only names that already exist in .env.example (0.689292ms)
-✔ a PostgreSQL DATABASE_URL is refused, and the refusal echoes none of the value (0.34975ms)
-✔ a sqlite: or file: URL yields the absolute state path (0.234875ms)
-✔ the port comes from the frozen SERVICE_PORTS contract, not from the environment (0.139917ms)
-✔ policy flags must be exactly true or false (0.286042ms)
-✔ a too-short shared secret fails startup (0.134833ms)
-✔ describeConfig is safe to log: no secret, no path, no operator id (0.297375ms)
-✔ every route that requires the shared secret rejects a missing or wrong one (203.511209ms)
-✔ the probe paths answer without a secret, because infrastructure calls them that way (28.594375ms)
-✔ an oversized body is a clean 413 (14.503583ms)
-✔ malformed JSON is a 400 and never takes the process down (22.127041ms)
-✔ an unknown route is a 404 with no detail (13.380458ms)
-✔ no response body contains the shared secret or any environment value (23.515ms)
-✔ reads answer: a task by id, a list by state, and an unknown state is refused (18.264583ms)
-✔ the internal routes n8n calls answer honestly about what they did (22.160209ms)
-✔ state survives a process-level restart: the database is closed and reopened (19.360542ms)
-✔ MK_EMERGENCY_STOP=true at boot engages the durable stop (9.65875ms)
-✔ shutdown is graceful: the listener stops and the database is closed (9.142583ms)
-✔ intake accepts a valid envelope, returns a task id, and persists exactly one task (69.456125ms)
-✔ the same idempotency_key posted twice yields one task row and the same id (29.346292ms)
-✔ an email intent parks the task behind an approval and returns the one-time token once (38.114459ms)
-✔ intake is refused while emergency-stopped, and /health and /status still answer (34.541208ms)
-✔ a controlled resume reopens intake (28.527959ms)
-✔ intake is blocked when the month has already reached the hard stop (13.071333ms)
-✔ intake is blocked when the chosen model is unpriceable (15.598792ms)
-✔ a malformed envelope is refused before anything is written (17.625625ms)
-✔ a caller-supplied risk cannot go below the intent risk floor (16.292916ms)
-✔ a worker report drives the transition the service decides on (84.161709ms)
-✔ a worker reporting success does NOT by itself mark the task completed (49.622084ms)
-✔ an illegal transition is refused with an error naming both states, and nothing changes (35.428833ms)
-✔ the cost row and the transition are atomic: ledger sum equals tasks.spent_usd (32.694375ms)
-✔ an unpriceable model refuses the whole report: no cost row, no transition, dead-lettered (25.161417ms)
-✔ a model that is not in the registry is refused rather than assigned a provider (25.413375ms)
-✔ needs_approval creates a gate without transitioning the task (25.133125ms)
-✔ a report for an unknown task is a 404 and writes nothing (11.984834ms)
-✔ an unknown outcome is a 400 (17.843542ms)
-✔ the adapter exposes exactly the three methods the dispatcher calls (26.593333ms)
-✔ submit creates a task through HTTP and is idempotent per Telegram update (86.504875ms)
-✔ submit surfaces a refusal instead of inventing a task id (24.862041ms)
-✔ report answers the reads it can and refuses to fake the ones it cannot (19.06275ms)
-✔ control stops and resumes the system, and refuses a token-less approval (24.780875ms)
-✔ the payload-hash resolver returns a real sha256, and a refusal sentinel otherwise (25.390333ms)
-✔ the in-process ApprovalLookup finds a core-issued approval by its token hash (26.395792ms)
-✔ a core-issued hex token cannot fit Telegram callback data (recorded incompatibility) (18.629125ms)
-✔ a malformed token hash is not looked up at all (9.590917ms)
-ℹ tests 58
+✔ a different allowlisted operator can approve, and the decision is recorded (72.698833ms)
+✔ the requester cannot decide their own approval (68.819875ms)
+✔ a decider outside TELEGRAM_ALLOWED_USER_IDS is refused (23.0315ms)
+✔ a wrong token of the correct shape is refused, and the approval stays pending (24.019375ms)
+✔ approving one payload approves nothing else: a changed goal is a payload_mismatch (24.210042ms)
+✔ a token is single use: the second decision is refused (25.619375ms)
+✔ payload-hash returns the FULL bound hash and reports a match (19.820292ms)
+✔ payload-hash fails closed for an unknown approval id (11.679917ms)
+✔ payload-hash reports a mismatch once the underlying task changes (17.809958ms)
+✔ POST /approvals binds to the stored task, not to a caller-supplied payload (19.549333ms)
+✔ POST /approvals refuses an action outside ACTIONS_REQUIRING_APPROVAL (13.490042ms)
+✔ every required name is missing-checked, one at a time (1.992625ms)
+✔ TELEGRAM_ALLOWED_USER_IDS must be DEFINED but may be empty (0.968208ms)
+✔ the service reads only names that already exist in .env.example (0.407792ms)
+✔ a PostgreSQL DATABASE_URL is refused, and the refusal echoes none of the value (0.342334ms)
+✔ a sqlite: or file: URL yields the absolute state path (0.236708ms)
+✔ the port comes from the frozen SERVICE_PORTS contract, not from the environment (0.142334ms)
+✔ policy flags must be exactly true or false (0.494334ms)
+✔ a too-short shared secret fails startup (0.168917ms)
+✔ describeConfig is safe to log: no secret, no path, no operator id (0.944041ms)
+✔ every route that requires the shared secret rejects a missing or wrong one (187.625625ms)
+✔ the probe paths answer without a secret, because infrastructure calls them that way (34.33125ms)
+✔ an oversized body is a clean 413 (14.860541ms)
+✔ malformed JSON is a 400 and never takes the process down (24.448291ms)
+✔ an unknown route is a 404 with no detail (13.399333ms)
+✔ no response body contains the shared secret or any environment value (30.178083ms)
+✔ reads answer: a task by id, a list by state, and an unknown state is refused (21.30475ms)
+✔ the internal routes n8n calls answer honestly about what they did (26.115583ms)
+✔ state survives a process-level restart: the database is closed and reopened (20.127583ms)
+✔ MK_EMERGENCY_STOP=true at boot engages the durable stop (9.856958ms)
+✔ shutdown is graceful: the listener stops and the database is closed (9.239458ms)
+✔ intake accepts a valid envelope, returns a task id, and persists exactly one task (73.974834ms)
+✔ the same idempotency_key posted twice yields one task row and the same id (29.912209ms)
+✔ an email intent parks the task behind an approval and returns the one-time token once (23.85375ms)
+✔ intake is refused while emergency-stopped, and /health and /status still answer (40.660084ms)
+✔ a controlled resume reopens intake (27.721917ms)
+✔ intake is blocked when the month has already reached the hard stop (13.662958ms)
+✔ intake is blocked when the chosen model is unpriceable (14.65425ms)
+✔ a malformed envelope is refused before anything is written (16.420333ms)
+✔ a caller-supplied risk cannot go below the intent risk floor (17.534083ms)
+✔ a worker report drives the transition the service decides on (82.495042ms)
+✔ a worker reporting success does NOT by itself mark the task completed (67.380708ms)
+✔ an illegal transition is refused with an error naming both states, and nothing changes (27.006542ms)
+✔ the cost row and the transition are atomic: ledger sum equals tasks.spent_usd (32.322125ms)
+✔ an unpriceable model refuses the whole report: no cost row, no transition, dead-lettered (24.139917ms)
+✔ a model that is not in the registry is refused rather than assigned a provider (21.462042ms)
+✔ needs_approval creates a gate without transitioning the task (23.767167ms)
+✔ a report for an unknown task is a 404 and writes nothing (12.105625ms)
+✔ an unknown outcome is a 400 (17.725834ms)
+✔ the adapter exposes exactly the three methods the dispatcher calls (26.209333ms)
+✔ submit creates a task through HTTP and is idempotent per Telegram update (94.734542ms)
+✔ submit surfaces a refusal instead of inventing a task id (25.823584ms)
+✔ report answers the reads it can and refuses to fake the ones it cannot (17.215333ms)
+✔ control stops and resumes the system, and refuses a token-less approval (22.279583ms)
+✔ the payload-hash resolver returns a real sha256, and a refusal sentinel otherwise (25.457458ms)
+✔ the in-process ApprovalLookup finds a core-issued approval by its token hash (25.707916ms)
+✔ a core-minted token fits Telegram callback data (16.734125ms)
+✔ a hex encoding of the same entropy would exceed the callback budget (15.999583ms)
+✔ a real token passes end to end through the adapter, callback data and verifier (33.392709ms)
+✔ a malformed token hash is not looked up at all (7.279625ms)
+ℹ tests 60
 ℹ suites 0
-ℹ pass 58
+ℹ pass 60
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 769.000667
+ℹ duration_ms 744.803375
 ```
 
 Whole-repository suite after this change: `node --test "packages/**/*.test.ts" "tests/**/*.test.ts"`
-→ **tests 864, pass 864, fail 0**. Nothing outside this package was touched or broken.
+→ **tests 874, pass 874, fail 0**, and three consecutive runs at
+`--test-concurrency=16` are also 874/874. Nothing outside this package was touched or broken.
 
 ### Policy gates
 
 ```
 $ node scripts/scan-prohibited-providers.ts
-scanned 183 file(s), excluded 6 path(s) by policy, skipped 0
+scanned 186 file(s), excluded 6 path(s) by policy, skipped 0
 PASS: no prohibited provider references found
 exit=0
 
@@ -206,37 +209,69 @@ Failure modes, also as real processes: a `postgres://` `DATABASE_URL` exits 1 na
 none of the value (the password in the test URL does not appear in the output); a missing `MK_ENV`
 exits 1 naming `MK_ENV`.
 
-## Two changes owned by others are still required before the container starts
+## The two infra changes this package depended on have landed
 
-1. **Dockerfile CMD** (`infra/docker/task-service.Dockerfile`, Team B / Program Director):
-   `CMD ["node", "--experimental-strip-types", "packages/task-service/server.ts"]`
-   (currently `packages/gateway/server.ts`, which does not exist).
-2. **`DATABASE_URL` for this one service** (`infra/docker-compose.yml`, task-service block):
-   `DATABASE_URL: "file:/var/lib/mk/events/state.sqlite"`.
-   The shared `.env` value must stay a real PostgreSQL URL because `litellm` and `backup` both
-   consume it. This service refuses a `postgres://` URL by design (B-10), so without a
-   service-scoped override the container exits 1 with that message. `/var/lib/mk/events` is the only
-   durable writable path in a `read_only: true` container, and `mkdir -p` is applied at startup.
+Both were owned by the Program Director / Team B, and both are verified present in the tree:
 
-Until both land, B-15 is closed at the code level — the entrypoint exists and runs — but the
-composed stack has not been started.
+1. `infra/docker/task-service.Dockerfile` →
+   `CMD ["node", "--experimental-strip-types", "packages/task-service/server.ts"]`, and the
+   `UNVERIFIED ENTRYPOINT TARGET` comment replaced with what was actually verified.
+2. `infra/docker-compose.yml`, task-service block → service-scoped
+   `DATABASE_URL: "file:/var/lib/mk/events/state.sqlite"`, deliberately not the shared
+   `${DATABASE_URL}`, which must stay a real PostgreSQL URL for `litellm` and `backup`. The comment
+   records that the override disappears when the `AsyncSqlClient` port lands.
+
+B-15 is closed: the entrypoint exists, boots, serves, and exits 0 on SIGTERM. What has still never
+happened is a container build or a `docker compose up` — see **Not verified**.
 
 ## Findings for other owners
 
-- **Approval token format is incompatible with Telegram callback data.** Core's `ApprovalService`
-  mints a 64-character hex token; `packages/telegram/approval-card.ts` requires a 43-character
-  base64url token to fit Telegram's 64-byte `callback_data` limit. A core-issued token therefore
-  cannot travel in an inline-keyboard button at all. Both sides are owned elsewhere, so the defect
-  is pinned by a test (`telegram-adapter.test.ts`) rather than worked around. A contract owner must
-  choose one encoding.
-- **`ControlRequest` carries no approval token.** `dispatcher.control({kind:'approve'})` cannot be
-  applied, because this service exposes no token-less decision path — that path would bypass
-  Contract 4 for anyone who reached the port. The adapter returns an explicit refusal that names
-  `POST /approvals/:id/decide`. Closing this needs a `token` field on Team E's interface.
-- **`runHealthChecks` probes one host for all components.** `HealthDeps.host` is a single value, so
-  inside compose the peer checks (`mk-litellm`, `mk-n8n`, `mk-openclaw`) will be attempted against
-  `127.0.0.1` and report critical. `.env.example` declares no per-component host name, so this
-  service cannot fix it without inventing one. Reliability owns the shape.
+- **Approval token format — RAISED HERE, NOW CLOSED as decision D-0008.** Core minted a
+  64-character hex token while `packages/telegram/approval-card.ts` needs the token to fit
+  Telegram's 64-byte `callback_data`, so a core-issued token could not travel in the button that
+  was meant to approve it. Core now encodes the same 32 `randomBytes` as base64url —
+  `TOKEN_BYTES` unchanged, entropy unchanged at 256 bits, only the encoding denser. Truncation was
+  rejected. This package's canary has been converted from a recorded defect into a live guarantee
+  plus a regression guard, both deriving their budgets from `TELEGRAM_CALLBACK_DATA_MAX_BYTES`,
+  `APPROVAL_TOKEN_MAX_BYTES`, `APPROVAL_TOKEN_CHARS` and `TOKEN_BYTES` rather than hard-coding 43
+  or 47:
+  - `a core-minted token fits Telegram callback data` — a real minted token is well-formed per
+    core's own derived constant, decodes back to `TOKEN_BYTES`, fits `buildCallbackData`, and
+    round-trips through `parseCallbackData`.
+  - `a hex encoding of the same entropy would exceed the callback budget` — the hex form of a real
+    token's own bytes overflows both budgets and is refused by `buildCallbackData` and by
+    `verifyCallback`. This is what makes a revert fail the build instead of resurfacing in
+    production as an approval button that does nothing. Team C holds an equivalent guard; having
+    it on both sides is correct, because either package can regress independently.
+  - `a real token passes end to end through the adapter, callback data and verifier` — a
+    service-minted token goes through `buildCallbackData` → `verifyCallback` (against this
+    service's own payload-hash resolver) → `POST /approvals/:id/decide`, and the tampered-payload
+    variant is refused with `payload_mismatch`.
+  Fixtures were re-checked for hex-shaped assumptions: the forged-token fixture in
+  `approvals.test.ts` is now built to `APPROVAL_TOKEN_CHARS` and asserted well-formed *before* it
+  is presented, so `token_mismatch` can only be about its value and not its length; `intake.test.ts`
+  pins the minted token's shape against core's constant. The `token_hash` assertions are unchanged
+  and still expect 64 hex characters, because the stored value is a sha256 digest, which D-0008 does
+  not touch — noted in `telegram-adapter.ts` so nobody "fixes" that regex later.
+- **B-17 — `ControlRequest` carries no approval token.** `dispatcher.control({kind:'approve'})`
+  cannot be applied, because this service exposes no token-less decision path — that path would
+  bypass Contract 4 for anyone who reached the port. The adapter returns an explicit refusal that
+  names `POST /approvals/:id/decide`. Closing this needs a `token` field on Team E's interface.
+  Recorded as a blocker by the Program Director; not fixed here.
+- **B-18 — `runHealthChecks` probes one host for all components.** `HealthDeps.host` is a single
+  value, so inside compose the peer checks (`mk-litellm`, `mk-n8n`, `mk-openclaw`) will be
+  attempted against `127.0.0.1` and report critical. `.env.example` declares no per-component host
+  name, so this service cannot fix it without inventing one. Reliability owns the shape. Recorded
+  as a blocker by the Program Director; not fixed here.
+- **Transient red-team failure observed and now clear, reported rather than swallowed.** While the
+  D-0008 change was landing, three repo-wide runs caught
+  `tests/redteam/j1-cross-package-contracts.test.ts` failing at file level with
+  `ReferenceError: generateApprovalToken is not defined` at line 599 — two new seam tests calling a
+  symbol the file did not import (core's minter is `mintApprovalToken`). The file's own subtests
+  then went uncounted, which is why one run reported 839 tests instead of 872. The current tree has
+  the correctly-imported `mintApprovalToken`, and three consecutive `--test-concurrency=16`
+  repo-wide runs are clean at 874/874. The file is not owned by this package and was not modified
+  here; it is recorded only so the Director can confirm the fix is the intended one.
 - **`/internal/components/restart` will always refuse.** n8n workflow 03 expects a restart; this
   service has no Docker socket and no orchestrator credential. It answers 501 and says so, so the
   workflow's escalation path is what actually runs.

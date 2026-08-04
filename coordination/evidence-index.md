@@ -54,6 +54,17 @@ be created by hand — each requires a real executed run against real infrastruc
 | `cost-inside-budget` | A measured monthly bill inside the $10–20 envelope | B-01, B-03 |
 | `zero-p0-open` | All P0 blockers closed | all of the above |
 
+## Verifying a detector before believing it
+
+Three of this build's defects were detectors that failed silently, so any new check added here must
+come with a positive control. Known traps on this host:
+
+| Check | Trap | Use instead |
+|---|---|---|
+| NUL byte in a file | `grep -qP '\x00'` returns non-zero **even when a NUL is present** (ugrep 7.5.0), so with `2>/dev/null` it reports every file clean | `LC_ALL=C tr -d '\000' < "$f" \| cmp -s - "$f"` |
+| "is this file scanned?" | A silent skip is indistinguishable from a clean pass | `scripts/scan-secrets.ts` now reports each skip and **fails** on a skipped source file |
+| "does this validator work?" | A check with no failing fixture is dead code that always passes | every scanner and the n8n validator have planted-violation tests; the n8n suite has a meta-test that fails if any check loses its fixture |
+
 ## Rules for adding evidence later
 
 1. An evidence file is `{"verified": true, "method": "<exact command or procedure>", "verified_at": "<ISO timestamp>", "notes": "..."}`.

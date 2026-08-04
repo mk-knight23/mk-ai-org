@@ -10,6 +10,14 @@
  *  - Token comparison must not leak byte positions                  -> crypto.timingSafeEqual.
  *
  * Every rejection path returns an ApprovalFailureReason from the frozen contract.
+ *
+ * TOKEN ENCODING: base64url, per decision record D-0008. TOKEN_BYTES stays 32, so the
+ * entropy is unchanged at 256 bits; base64url simply carries those 32 bytes in 43
+ * characters where hex needed 64, and the 21 characters saved are what let the token
+ * fit inside Telegram's 64-byte callback_data limit. The hex token could not travel in
+ * an inline-keyboard button at all. Truncating hex was rejected: entropy is never
+ * traded for a formatting constraint. Hashing and storage are unchanged -- only
+ * sha256(token) is ever persisted, and comparison stays constant-time.
  */
 
 import { Buffer } from 'node:buffer';
@@ -30,6 +38,52 @@ import { appendEvent } from './event-store.ts';
 const APPROVAL_COLUMNS = `id, task_id, action, description, payload_hash, token_hash, state,
   requested_by, decided_by, reason, created_at, expires_at, decided_at`;
 
+/**
+ * Telegram's hard limit on `callback_data`, in bytes. Owned by the transport, mirrored
+ * here because the token has to fit inside it and core is what mints the token.
+ */
+export const TELEGRAM_CALLBACK_DATA_MAX_BYTES = 64;
+
+/**
+ * Bytes reserved for the action prefix the approval card prepends to the token
+ * (`approve:` / `reject:` and similar). Deliberately conservative: the measured prefix
+ * in packages/telegram/approval-card.ts is far smaller, and the real prefix is Team E's
+ * to change. Reserving generously here means this budget stays valid if their prefix
+ * grows, and it is still tight enough to reject a 64-character hex token.
+ */
+export const CALLBACK_ACTION_PREFIX_RESERVE_BYTES = 16;
+
+/** The largest token, in bytes, that can still fit a callback payload. */
+export const APPROVAL_TOKEN_MAX_BYTES =
+  TELEGRAM_CALLBACK_DATA_MAX_BYTES - CALLBACK_ACTION_PREFIX_RESERVE_BYTES;
+
+/**
+ * Unpadded base64url characters needed for TOKEN_BYTES bytes. Derived from the frozen
+ * contract rather than hard-coded, so changing TOKEN_BYTES cannot silently desync it.
+ * 32 bytes -> ceil(256 / 6) -> 43 characters.
+ */
+export const APPROVAL_TOKEN_CHARS = Math.ceil((TOKEN_BYTES * 8) / 6);
+
+/** base64url alphabet. No `+`, no `/`, and no `=` padding. */
+export const APPROVAL_TOKEN_ALPHABET = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * Shape check for an inbound token. Cheap enough for the gateway to run before touching
+ * the database. A malformed token that reaches decide() anyway still fails closed as
+ * `token_mismatch`, so this is defence in depth, not the security boundary.
+ */
+export function isWellFormedApprovalToken(token: string): boolean {
+  return token.length === APPROVAL_TOKEN_CHARS && APPROVAL_TOKEN_ALPHABET.test(token);
+}
+
+/**
+ * Mints one single-use approval token: TOKEN_BYTES of CSPRNG entropy, base64url encoded.
+ * `.toString('base64url')` emits no padding, so nothing needs stripping.
+ */
+export function mintApprovalToken(): string {
+  return randomBytes(TOKEN_BYTES).toString('base64url');
+}
+
 export interface RequestApprovalInput {
   readonly taskId: string;
   readonly action: ApprovalAction;
@@ -43,7 +97,10 @@ export interface RequestApprovalInput {
 
 export interface RequestApprovalResult {
   readonly approval: ApprovalRecord;
-  /** The raw one-time token. Returned once, never stored, never logged. */
+  /**
+   * The raw one-time token, base64url, APPROVAL_TOKEN_CHARS long. Returned once,
+   * never stored, never logged. Short enough to ride in a Telegram callback payload.
+   */
   readonly token: string;
 }
 
@@ -128,7 +185,7 @@ export class ApprovalService {
    * Only sha256(token) reaches the database.
    */
   requestApproval(input: RequestApprovalInput): RequestApprovalResult {
-    const token = randomBytes(TOKEN_BYTES).toString('hex');
+    const token = mintApprovalToken();
     const tokenHash = hashToken(token);
     const payloadHash = canonicalHash(input.payload);
     const createdAt = this.#clock.now();

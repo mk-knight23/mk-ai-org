@@ -71,6 +71,7 @@ const GATES: readonly Gate[] = Object.freeze([
       { id: 'gateway-tests', kind: 'test-suite', target: 'packages/gateway/**/*.test.ts', why: 'routing, policy and cost logic are correct' },
       { id: 'telegram-tests', kind: 'test-suite', target: 'packages/telegram/**/*.test.ts', why: 'command surface and auth are correct' },
       { id: 'reliability-tests', kind: 'test-suite', target: 'packages/reliability/**/*.test.ts', why: 'breaker, retry, budget, stop are correct' },
+      { id: 'task-service-tests', kind: 'test-suite', target: 'packages/task-service/**/*.test.ts', why: 'the HTTP surface that joins core, reliability and the gateway' },
       { id: 'n8n-validator', kind: 'test-suite', target: 'automation/n8n/**/*.test.ts', why: 'workflow structure and policy compliance' },
       { id: 'service-health-live', kind: 'operator-evidence', target: 'service-health-live', why: 'each deployed service reports healthy on the host' },
     ],

@@ -7,6 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BUDGET } from '../contracts/budget.ts';
+import { APPROVAL_TOKEN_CHARS, isWellFormedApprovalToken } from '../core/approval-service.ts';
 import { countRows, intakeEnvelope, withHarness } from './test-support.ts';
 
 test('intake accepts a valid envelope, returns a task id, and persists exactly one task', async () => {
@@ -66,14 +67,20 @@ test('an email intent parks the task behind an approval and returns the one-time
     assert.equal(typeof body.approval_token, 'string');
     assert.equal(countRows(h, 'approvals'), 1);
 
-    // The raw token is never stored; only its sha256.
+    // The token has core's real shape (D-0008 base64url), checked against core's own
+    // derived constant so this assertion cannot drift from the minter.
+    const token = String(body.approval_token);
+    assert.equal(isWellFormedApprovalToken(token), true);
+    assert.equal(token.length, APPROVAL_TOKEN_CHARS);
+
+    // The raw token is never stored; only its sha256, which stays 64 hex characters.
     const row = h.services.client.get<{ token_hash: string }>(
       'SELECT token_hash FROM approvals WHERE id = ?',
       [String(body.approval_id)],
     );
     assert.ok(row !== undefined);
-    assert.notEqual(row.token_hash, body.approval_token);
-    assert.equal(row.token_hash.length, 64);
+    assert.notEqual(row.token_hash, token);
+    assert.equal(row.token_hash.length, 64, 'sha256 hex, unaffected by the token encoding');
   });
 });
 
