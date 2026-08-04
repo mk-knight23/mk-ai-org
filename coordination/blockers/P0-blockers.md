@@ -83,8 +83,17 @@ settable only through the config-file key `gateway.port` — not an environment 
 mounted `openclaw.json` sets `gateway.port: 8787`, nothing on the internal network can reach
 OpenClaw and its healthcheck fails. Recorded here because it is the kind of detail that surfaces as
 a baffling outage twenty minutes into a first deploy.
-**Operator action:** set `gateway.port: 8787` in the mounted OpenClaw config before first start, or
-change the contract and the compose file together.
+**Now partially closed.** The compose file mounts a *named volume* rather than a repo file, so the
+config cannot be shipped by the repository alone — something has to place it inside the volume.
+`infra/openclaw/openclaw.template.json` sets `gateway.port: 8787`, and
+`infra/openclaw/seed-config.sh` seeds it (idempotent, backs up before `--force`, validates the
+template's JSON and port before it can reach the volume, and has a `--check` mode that exits 2 when
+the port is wrong). The template deliberately sets **only that one key**, because it is the only
+OpenClaw config key verified in this build — inventing names for workspace confinement, the tool
+allowlist or session limits would produce a config that appears to enforce them and does not.
+**Operator action:** run `bash infra/openclaw/seed-config.sh` on the host, then add the remaining
+keys from OpenClaw's own configuration reference for the pinned version. The script refuses to run
+without Docker rather than reporting success.
 
 ## B-13 — The stated cost envelope and the model hard stop are not both ceilings
 Team B's costing shows infrastructure at ~$10-11/month against a $15 model hard stop, so worst-case

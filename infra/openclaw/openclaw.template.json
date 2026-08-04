@@ -1,0 +1,29 @@
+{
+  "_README": [
+    "TEMPLATE — seed this into the mk_openclaw_config volume before first start.",
+    "See infra/openclaw/seed-config.sh and packages/telegram/OPENCLAW.md.",
+    "",
+    "This file deliberately sets ONE key. gateway.port is the only OpenClaw config key",
+    "verified during the Phase 1 build (Team B, blocker B-12): the image defaults its",
+    "gateway to 18789, the frozen SERVICE_PORTS contract says 8787, and the port is",
+    "settable only here — there is no environment variable for it. Without this key,",
+    "nothing on mk-internal can reach OpenClaw and the compose healthcheck fails.",
+    "",
+    "Every other key an operator needs — workspace confinement, the tool allowlist, the",
+    "model-gateway base URL and alias, session limits — is NOT set here, because the exact",
+    "key names were never confirmed against OpenClaw's own documentation in this build.",
+    "Inventing a schema that silently does nothing would be worse than leaving it out: the",
+    "service would start, appear configured, and enforce none of it.",
+    "",
+    "Before first start, read OpenClaw's configuration reference for the pinned version and",
+    "add these explicitly, then record what you set in a deploy log:",
+    "  - workspace root confined to the mounted workspace volume (nothing above it)",
+    "  - tool allowlist restricted to the safe set; no shell, no arbitrary file write",
+    "  - model gateway pointed at the LiteLLM ALIAS endpoint only, never a provider URL",
+    "  - no provider API key anywhere in this file — keys live only in LiteLLM",
+    "  - session and iteration limits, so a runaway session cannot outlive its budget"
+  ],
+  "gateway": {
+    "port": 8787
+  }
+}

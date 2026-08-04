@@ -1,0 +1,88 @@
+name: gates
+
+# Runs everything that can be verified without credentials or a host: the full test suite,
+# the P0 prohibited-provider gate, the secrets gate, and shell syntax. Requested by Teams D
+# and F in their handoffs.
+#
+# What this workflow deliberately does NOT do: claim anything about deployment. It cannot
+# provision a host, cannot call a model provider, and cannot exercise a backup destination.
+# Gates 1-5 stay BLOCKED here exactly as they do locally, because CI has no more
+# infrastructure than a laptop does. A green run means "the logic is sound and no policy is
+# violated" — never "this is production ready".
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      # Node 24+ is a hard floor: the whole repo relies on native TypeScript type stripping
+      # and node:sqlite. There is nothing to install — the project has zero npm dependencies,
+      # which is why there is no cache step and no lockfile to restore.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Confirm the zero-dependency claim still holds
+        run: |
+          if [ -d node_modules ]; then
+            echo "node_modules exists — the zero-dependency invariant is broken"; exit 1
+          fi
+          if [ -f package-lock.json ] || [ -f pnpm-lock.yaml ] || [ -f yarn.lock ]; then
+            echo "a lockfile appeared — a dependency was added without updating this gate"; exit 1
+          fi
+          echo "no node_modules, no lockfile"
+
+      # P0 policy first: a prohibited provider anywhere is a hard failure, and finding out
+      # before spending 15 minutes on tests is cheaper.
+      - name: P0 — no prohibited (non-Chinese) model provider
+        run: node scripts/scan-prohibited-providers.ts
+
+      - name: No committed secrets
+        run: node scripts/scan-secrets.ts
+
+      - name: Shell script syntax
+        run: |
+          for f in infra/*.sh infra/openclaw/*.sh; do
+            [ -e "$f" ] || continue
+            bash -n "$f" || { echo "syntax error in $f"; exit 1; }
+          done
+          echo "all shell scripts parse"
+
+      - name: n8n workflow structure and policy
+        run: node automation/n8n/validate-workflows.ts
+
+      - name: Full test suite
+        run: node --test "packages/**/*.test.ts" "tests/**/*.test.ts" "automation/**/*.test.ts"
+
+      # The gate runner is the authority on status. It exits non-zero only on a genuine FAIL,
+      # not on a BLOCKED, because BLOCKED means "needs infrastructure that does not exist"
+      # rather than "something is broken". Its report is kept as an artifact so a reviewer can
+      # see which gates were blocked and why.
+      - name: Phase gate evaluation
+        run: node scripts/run-gates.ts
+
+      - name: Upload gate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-report
+          path: |
+            coordination/evidence/gate-report.txt
+            coordination/evidence/gate-report.json
+          if-no-files-found: warn
+          retention-days: 30

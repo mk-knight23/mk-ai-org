@@ -184,7 +184,7 @@
         "kind": "script",
         "target": "scripts/scan-prohibited-providers.ts",
         "status": "pass",
-        "detail": "exit=0 scanned 160 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found"
+        "detail": "exit=0 scanned 163 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found"
       },
       {
         "id": "secrets-scan",

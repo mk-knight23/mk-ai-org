@@ -27,7 +27,7 @@ GATE-3 — Integrated workflows working: BLOCKED
   [BLOCKED] e2e-approval           no evidence file coordination/evidence/e2e-approval.json
 
 GATE-4 — Reliability and security passed: BLOCKED
-  [PASS   ] prohibited-scan        exit=0 scanned 160 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found
+  [PASS   ] prohibited-scan        exit=0 scanned 163 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found
   [PASS   ] secrets-scan           exit=0 secrets-scan: CLEAN (/Users/mkazi/AI Automation July/mk-ai-org) — 0 expected skip(s)
   [PASS   ] scanner-tests          11 passed, 0 failed
   [BLOCKED] restart-recovery-live  no evidence file coordination/evidence/restart-recovery-live.json
