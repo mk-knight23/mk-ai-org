@@ -1,0 +1,371 @@
+{
+  "name": "MK 07 Backup And Restore Report",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 7 * * *"
+            }
+          ]
+        }
+      },
+      "id": "wf07-n01",
+      "name": "Daily 07:30 IST",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-1340, 300],
+      "notes": "mk:trigger Cron '30 7 * * *' evaluated in the workflow timezone Asia/Kolkata, so 07:30 IST = 02:00 UTC. Deliberately 30 minutes before workflow 02 so the daily brief is read after the backup verdict is known."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, artifact_key, kind, size_bytes, checksum_sha256, checksum_verified, encrypted, encryption_recipient, started_at, finished_at, state\nFROM backups\nORDER BY finished_at DESC NULLS LAST\nLIMIT 1;",
+        "options": {}
+      },
+      "id": "wf07-n02",
+      "name": "Fetch Latest Backup",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-1120, 120],
+      "alwaysOutputData": true,
+      "notes": "Read-only. Zero rows means no backup has ever completed, which is reported as FAILED, not as unknown.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  count(*) FILTER (WHERE state = 'completed')::int AS completed_count,\n  count(*) FILTER (WHERE state = 'completed' AND finished_at > now() - interval '7 days')::int AS completed_last_7d,\n  count(*) FILTER (WHERE state = 'completed' AND checksum_verified IS TRUE)::int AS checksum_verified_count,\n  count(*) FILTER (WHERE state = 'completed' AND encrypted IS NOT TRUE)::int AS unencrypted_count,\n  min(finished_at) FILTER (WHERE state = 'completed') AS oldest_completed_at,\n  max(finished_at) FILTER (WHERE state = 'completed') AS newest_completed_at\nFROM backups;",
+        "options": {}
+      },
+      "id": "wf07-n03",
+      "name": "Fetch Retention Status",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-1120, 300],
+      "alwaysOutputData": true,
+      "notes": "Retention counts plus an explicit count of any artifact that was NOT encrypted. Read-only.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, backup_id, outcome, rows_restored, checksum_matched, duration_seconds, detail, tested_at\nFROM restore_tests\nORDER BY tested_at DESC\nLIMIT 1;",
+        "options": {}
+      },
+      "id": "wf07-n04",
+      "name": "Fetch Restore Test Result",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-1120, 480],
+      "alwaysOutputData": true,
+      "notes": "Read-only. A backup that has never been restore-tested is not a verified backup.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "numberInputs": 3,
+        "mode": "append",
+        "options": {}
+      },
+      "id": "wf07-n05",
+      "name": "Merge Backup Facts",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.1,
+      "position": [-880, 300],
+      "notes": "Waits for all three reads. Input order: latest backup, retention, restore test."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const EXPECTED_DAILY_RETAINED = 7;\nconst MAX_BACKUP_AGE_HOURS = 26;\nconst MAX_RESTORE_TEST_AGE_DAYS = 7;\nconst latest = ($('Fetch Latest Backup').first() || { json: {} }).json;\nconst retention = ($('Fetch Retention Status').first() || { json: {} }).json;\nconst restore = ($('Fetch Restore Test Result').first() || { json: {} }).json;\nconst problems = [];\nconst hasBackup = latest && latest.id;\nif (!hasBackup) {\n  problems.push('no backup record exists');\n} else {\n  if (latest.state !== 'completed') problems.push('latest backup state is ' + latest.state);\n  const ageHours = latest.finished_at ? (Date.now() - new Date(latest.finished_at).getTime()) / 3600000 : null;\n  if (ageHours === null) problems.push('latest backup has no finished_at');\n  else if (ageHours > MAX_BACKUP_AGE_HOURS) problems.push('latest backup is ' + ageHours.toFixed(1) + 'h old (limit ' + MAX_BACKUP_AGE_HOURS + 'h)');\n  if (!latest.checksum_sha256) problems.push('latest backup has no checksum recorded');\n  else if (latest.checksum_verified !== true) problems.push('checksum recorded but NOT verified against the stored object');\n  if (latest.encrypted !== true) problems.push('latest backup is not marked encrypted');\n}\nif (Number(retention.completed_last_7d || 0) < EXPECTED_DAILY_RETAINED) problems.push('only ' + Number(retention.completed_last_7d || 0) + ' completed backups in the last 7 days (expected ' + EXPECTED_DAILY_RETAINED + ')');\nif (Number(retention.unencrypted_count || 0) > 0) problems.push(Number(retention.unencrypted_count) + ' retained artifacts are not encrypted');\nlet restoreVerdict = 'never_tested';\nif (restore && restore.id) {\n  const testAgeDays = (Date.now() - new Date(restore.tested_at).getTime()) / 86400000;\n  if (restore.outcome !== 'passed') { restoreVerdict = 'failed'; problems.push('last restore test outcome: ' + restore.outcome); }\n  else if (restore.checksum_matched !== true) { restoreVerdict = 'passed_without_checksum_match'; problems.push('restore test passed but checksum did not match'); }\n  else if (testAgeDays > MAX_RESTORE_TEST_AGE_DAYS) { restoreVerdict = 'stale'; problems.push('last restore test is ' + testAgeDays.toFixed(1) + ' days old (limit ' + MAX_RESTORE_TEST_AGE_DAYS + ')'); }\n  else { restoreVerdict = 'passed'; }\n} else {\n  problems.push('no restore test has ever been recorded');\n}\nconst status = problems.length === 0 ? 'ok' : (!hasBackup || restoreVerdict === 'failed' || restoreVerdict === 'never_tested' ? 'failed' : 'degraded');\nreturn [{ json: {\n  status,\n  problems,\n  restore_verdict: restoreVerdict,\n  latest_backup: {\n    id: hasBackup ? latest.id : null,\n    artifact_key: hasBackup ? latest.artifact_key : null,\n    kind: hasBackup ? latest.kind : null,\n    size_bytes: hasBackup ? latest.size_bytes : null,\n    checksum_present: hasBackup ? Boolean(latest.checksum_sha256) : false,\n    checksum_verified: hasBackup ? latest.checksum_verified === true : false,\n    encrypted: hasBackup ? latest.encrypted === true : false,\n    finished_at: hasBackup ? latest.finished_at : null\n  },\n  retention: {\n    completed_total: Number(retention.completed_count || 0),\n    completed_last_7d: Number(retention.completed_last_7d || 0),\n    expected_last_7d: EXPECTED_DAILY_RETAINED,\n    unencrypted: Number(retention.unencrypted_count || 0),\n    oldest_completed_at: retention.oldest_completed_at || null,\n    newest_completed_at: retention.newest_completed_at || null\n  },\n  restore_test: {\n    tested_at: restore && restore.id ? restore.tested_at : null,\n    outcome: restore && restore.id ? restore.outcome : null,\n    rows_restored: restore && restore.id ? restore.rows_restored : null,\n    checksum_matched: restore && restore.id ? restore.checksum_matched === true : false,\n    duration_seconds: restore && restore.id ? restore.duration_seconds : null\n  }\n} }];"
+      },
+      "id": "wf07-n06",
+      "name": "Evaluate Backup Health",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-660, 300],
+      "notes": "Deterministic verdict. Missing evidence always downgrades the status: an untested backup is 'failed', a checksum that exists but was never verified is a problem, and an unencrypted artifact is a problem."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const d = $json;\nconst b = d.latest_backup;\nconst r = d.retention;\nconst t = d.restore_test;\nconst lines = [];\nlines.push('*MK Backup Report* — status: ' + d.status.toUpperCase());\nlines.push('');\nlines.push('*Latest backup*');\nlines.push('- artifact: ' + (b.artifact_key || 'NONE'));\nlines.push('- kind: ' + (b.kind || '-') + ' | size: ' + (b.size_bytes === null ? '-' : b.size_bytes + ' bytes'));\nlines.push('- finished: ' + (b.finished_at || 'never'));\nlines.push('- checksum recorded: ' + (b.checksum_present ? 'yes' : 'NO') + ' | verified against stored object: ' + (b.checksum_verified ? 'yes' : 'NO'));\nlines.push('- encrypted at rest: ' + (b.encrypted ? 'yes' : 'NO'));\nlines.push('');\nlines.push('*Retention*');\nlines.push('- completed in last 7 days: ' + r.completed_last_7d + ' of ' + r.expected_last_7d + ' expected');\nlines.push('- total retained: ' + r.completed_total + ' | unencrypted: ' + r.unencrypted);\nlines.push('- window: ' + (r.oldest_completed_at || '-') + ' .. ' + (r.newest_completed_at || '-'));\nlines.push('');\nlines.push('*Restore test*');\nlines.push('- verdict: ' + d.restore_verdict);\nlines.push('- last tested: ' + (t.tested_at || 'never'));\nlines.push('- outcome: ' + (t.outcome || '-') + ' | checksum matched: ' + (t.checksum_matched ? 'yes' : 'NO'));\nlines.push('- rows restored: ' + (t.rows_restored === null ? '-' : t.rows_restored) + ' | duration: ' + (t.duration_seconds === null ? '-' : t.duration_seconds + 's'));\nif (d.problems.length > 0) {\n  lines.push('');\n  lines.push('*Problems*');\n  for (const p of d.problems) lines.push('- ' + p);\n}\nreturn { json: { message: lines.join('\\n'), status: d.status, problem_count: d.problems.length, restore_verdict: d.restore_verdict } };"
+      },
+      "id": "wf07-n07",
+      "name": "Compose Backup Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-440, 300],
+      "notes": "Deterministic formatting. 'NO' is printed in capitals for every missing safety property so a skimmed message cannot read as healthy."
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $env.TELEGRAM_ALLOWED_USER_IDS.split(',')[0].trim() }}",
+        "text": "={{ $json.message }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown",
+          "disable_web_page_preview": true
+        }
+      },
+      "id": "wf07-n08",
+      "name": "Send Backup Report",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [-220, 300],
+      "notes": "Operator-directed notification.",
+      "credentials": {
+        "telegramApi": {
+          "id": "mk-telegram-bot",
+          "name": "MK Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf07-ok",
+              "leftValue": "={{ $('Compose Backup Report').item.json.status }}",
+              "rightValue": "failed",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf07-n09",
+      "name": "Backup Healthy?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [0, 300],
+      "notes": "A 'failed' verdict opens an incident. 'degraded' is reported but does not page."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Requires: CREATE UNIQUE INDEX ... ON incidents (component) WHERE state = 'open';\nINSERT INTO incidents (id, component, severity, state, opened_at, summary, restart_attempted)\nVALUES (gen_random_uuid(), 'backups', 'critical', 'open', now(), $1, false)\nON CONFLICT (component) WHERE state = 'open' DO NOTHING\nRETURNING id;",
+        "options": {
+          "queryReplacement": "=backup verdict failed: {{ $('Compose Backup Report').item.json.problem_count }} problems, restore verdict {{ $('Compose Backup Report').item.json.restore_verdict }}"
+        }
+      },
+      "id": "wf07-n10",
+      "name": "Open Backup Incident",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [220, 440],
+      "alwaysOutputData": true,
+      "notes": "One open incident for the backups component at a time.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (id, event_id, type, task_id, actor, summary, created_at)\nVALUES (gen_random_uuid(), gen_random_uuid(), $1, NULL, 'n8n:07-backup-report', $2, now());",
+        "options": {
+          "queryReplacement": "={{ $('Compose Backup Report').item.json.restore_verdict === 'passed' ? 'restore.tested' : 'backup.completed' }}, backup report {{ $('Compose Backup Report').item.json.status }}: {{ $('Compose Backup Report').item.json.problem_count }} problems, restore verdict {{ $('Compose Backup Report').item.json.restore_verdict }}"
+        }
+      },
+      "id": "wf07-n11",
+      "name": "Record Report Audit",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [440, 300],
+      "notes": "Append-only audit row using an EVENT_TYPES value (backup.completed or restore.tested).",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Daily 07:30 IST": {
+      "main": [
+        [
+          {
+            "node": "Fetch Latest Backup",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch Retention Status",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch Restore Test Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Latest Backup": {
+      "main": [
+        [
+          {
+            "node": "Merge Backup Facts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Retention Status": {
+      "main": [
+        [
+          {
+            "node": "Merge Backup Facts",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Fetch Restore Test Result": {
+      "main": [
+        [
+          {
+            "node": "Merge Backup Facts",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Merge Backup Facts": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Backup Health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Backup Health": {
+      "main": [
+        [
+          {
+            "node": "Compose Backup Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose Backup Report": {
+      "main": [
+        [
+          {
+            "node": "Send Backup Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Backup Report": {
+      "main": [
+        [
+          {
+            "node": "Backup Healthy?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Backup Healthy?": {
+      "main": [
+        [
+          {
+            "node": "Record Report Audit",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Open Backup Incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open Backup Incident": {
+      "main": [
+        [
+          {
+            "node": "Record Report Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveExecutionProgress": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "executionTimeout": 900,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "pinData": {},
+  "meta": {
+    "instanceId": ""
+  },
+  "tags": [
+    {
+      "name": "mk-core"
+    },
+    {
+      "name": "mk-reliability"
+    }
+  ],
+  "versionId": "mk-07-v1"
+}

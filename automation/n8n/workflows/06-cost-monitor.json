@@ -1,0 +1,434 @@
+{
+  "name": "MK 06 Cost Monitor",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "5 * * * *"
+            }
+          ]
+        }
+      },
+      "id": "wf06-n01",
+      "name": "Hourly Cost Check",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-1340, 300],
+      "notes": "mk:trigger Cron '5 * * * *' evaluated in the workflow timezone Asia/Kolkata. Runs at :05 past every hour. The month boundary that MONTHLY_HARD_STOP_USD is measured against is therefore the IST calendar month, matching how the operator reads the brief."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  coalesce(sum(cost_usd) FILTER (WHERE recorded_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata')), 0)::numeric(12,4) AS day_usd,\n  coalesce(sum(cost_usd) FILTER (WHERE recorded_at >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata')), 0)::numeric(12,4) AS month_usd,\n  count(*) FILTER (WHERE recorded_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata'))::int AS day_calls,\n  (SELECT count(*)::int FROM tasks WHERE state = 'running' AND budget_usd >= 0.5) AS running_expensive_jobs,\n  (SELECT coalesce(bool_or(emergency_stop), false) FROM system_flags) AS emergency_stopped\nFROM cost_ledger;",
+        "options": {}
+      },
+      "id": "wf06-n02",
+      "name": "Aggregate Cost Ledger",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-1120, 300],
+      "alwaysOutputData": true,
+      "notes": "Single read that produces the whole BudgetState shape: day_usd, month_usd, running_expensive_jobs, emergency_stopped. Read-only.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// packages/contracts/budget.ts BUDGET — these numbers are frozen contract values.\nconst DAILY_WARNING_USD = 0.5;\nconst MONTHLY_WARNING_USD = 10;\nconst MONTHLY_HARD_STOP_USD = 15;\nconst MAX_CONCURRENT_EXPENSIVE_JOBS = 1;\nconst day = Number($json.day_usd || 0);\nconst month = Number($json.month_usd || 0);\nconst running = Number($json.running_expensive_jobs || 0);\nconst alreadyStopped = $json.emergency_stopped === true;\nlet decision = 'allow';\nlet reason = 'within budget';\nif (month >= MONTHLY_HARD_STOP_USD) {\n  decision = 'block';\n  reason = 'monthly hard stop reached: $' + month + ' >= $' + MONTHLY_HARD_STOP_USD;\n} else if (month >= MONTHLY_WARNING_USD) {\n  decision = 'warn_monthly';\n  reason = 'monthly warning: $' + month + ' >= $' + MONTHLY_WARNING_USD;\n} else if (day >= DAILY_WARNING_USD) {\n  decision = 'warn_daily';\n  reason = 'daily warning: $' + day + ' >= $' + DAILY_WARNING_USD;\n}\nif (running > MAX_CONCURRENT_EXPENSIVE_JOBS && decision === 'allow') {\n  decision = 'warn_daily';\n  reason = 'concurrency: ' + running + ' expensive jobs running, limit ' + MAX_CONCURRENT_EXPENSIVE_JOBS;\n}\nreturn { json: {\n  decision,\n  reason,\n  day_usd: day,\n  month_usd: month,\n  day_calls: Number($json.day_calls || 0),\n  running_expensive_jobs: running,\n  already_stopped: alreadyStopped,\n  thresholds: { daily_warning: DAILY_WARNING_USD, monthly_warning: MONTHLY_WARNING_USD, monthly_hard_stop: MONTHLY_HARD_STOP_USD }\n} };"
+      },
+      "id": "wf06-n03",
+      "name": "Evaluate Budget Thresholds",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-900, 300],
+      "notes": "Deterministic threshold arithmetic against BUDGET. Hard stop is checked before the warnings so a month past $15 can never be reported as a mere warning."
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf06-r-block",
+                    "leftValue": "={{ $json.decision }}",
+                    "rightValue": "block",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "hard_stop"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf06-r-warn-month",
+                    "leftValue": "={{ $json.decision }}",
+                    "rightValue": "warn_monthly",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "warn_monthly"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf06-r-warn-day",
+                    "leftValue": "={{ $json.decision }}",
+                    "rightValue": "warn_daily",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "warn_daily"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "allow"
+        }
+      },
+      "id": "wf06-n04",
+      "name": "Budget Decision",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [-680, 300],
+      "notes": "Outputs in order: hard_stop, warn_monthly, warn_daily, allow."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_WEBHOOK_URL }}/webhook/mk/emergency-stop",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-MK-Webhook-Secret",
+              "value": "={{ $env.TELEGRAM_WEBHOOK_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"control\": \"stop\",\n  \"actor\": {{ JSON.stringify($env.TELEGRAM_ALLOWED_USER_IDS.split(',')[0].trim()) }},\n  \"trigger\": \"budget_hard_stop\",\n  \"reason\": {{ JSON.stringify($json.reason) }},\n  \"month_usd\": {{ $json.month_usd }},\n  \"monthly_hard_stop_usd\": 15\n}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "wf06-n05",
+      "name": "Trigger Emergency Stop",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-460, 60],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "notes": "Hard stop ACTS: it calls workflow 08 to block new intake and stop risky in-flight jobs. Alerting alone would let spend continue. retryOnFail is enabled here because a failed stop is worse than a duplicated one — workflow 08 is idempotent on the stop flag."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (id, event_id, type, task_id, actor, summary, created_at)\nVALUES (gen_random_uuid(), gen_random_uuid(), 'emergency.stop', NULL, 'n8n:06-cost-monitor', $1, now());",
+        "options": {
+          "queryReplacement": "={{ $('Evaluate Budget Thresholds').item.json.reason }}"
+        }
+      },
+      "id": "wf06-n06",
+      "name": "Record Hard Stop",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-240, 60],
+      "notes": "Append-only audit row of type emergency.stop.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $env.TELEGRAM_ALLOWED_USER_IDS.split(',')[0].trim() }}",
+        "text": "=*BUDGET HARD STOP*\nmonth to date: ${{ $('Evaluate Budget Thresholds').item.json.month_usd }} (limit $15)\nreason: {{ $('Evaluate Budget Thresholds').item.json.reason }}\nemergency stop was triggered, not just reported. New task intake is blocked and risky in-flight jobs are being stopped.\nUse the resume control on workflow 08 once you have decided.",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "wf06-n07",
+      "name": "Alert Hard Stop",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [-20, 60],
+      "notes": "Message states the action taken, not an intention.",
+      "credentials": {
+        "telegramApi": {
+          "id": "mk-telegram-bot",
+          "name": "MK Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $env.TELEGRAM_ALLOWED_USER_IDS.split(',')[0].trim() }}",
+        "text": "=*Budget warning (monthly)*\nmonth to date: ${{ $json.month_usd }} (warning $10, hard stop $15)\ntoday: ${{ $json.day_usd }} across {{ $json.day_calls }} calls\nreason: {{ $json.reason }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "wf06-n08",
+      "name": "Alert Monthly Warning",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [-460, 240],
+      "notes": "Warning only. No job is stopped at this level.",
+      "credentials": {
+        "telegramApi": {
+          "id": "mk-telegram-bot",
+          "name": "MK Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $env.TELEGRAM_ALLOWED_USER_IDS.split(',')[0].trim() }}",
+        "text": "=*Budget warning (daily)*\ntoday: ${{ $json.day_usd }} across {{ $json.day_calls }} calls (warning $0.5)\nmonth to date: ${{ $json.month_usd }}\nreason: {{ $json.reason }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "wf06-n09",
+      "name": "Alert Daily Warning",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [-460, 420],
+      "notes": "Warning only.",
+      "credentials": {
+        "telegramApi": {
+          "id": "mk-telegram-bot",
+          "name": "MK Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cost_snapshots (id, day_usd, month_usd, day_calls, running_expensive_jobs, decision, reason, taken_at)\nVALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, now());",
+        "options": {
+          "queryReplacement": "={{ $('Evaluate Budget Thresholds').item.json.day_usd }}, {{ $('Evaluate Budget Thresholds').item.json.month_usd }}, {{ $('Evaluate Budget Thresholds').item.json.day_calls }}, {{ $('Evaluate Budget Thresholds').item.json.running_expensive_jobs }}, {{ $('Evaluate Budget Thresholds').item.json.decision }}, {{ $('Evaluate Budget Thresholds').item.json.reason }}"
+        }
+      },
+      "id": "wf06-n10",
+      "name": "Record Cost Snapshot",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [220, 300],
+      "notes": "Every hourly evaluation is recorded, including 'allow', so budget history is auditable.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Hourly Cost Check": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Cost Ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Cost Ledger": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Budget Thresholds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Budget Thresholds": {
+      "main": [
+        [
+          {
+            "node": "Budget Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Budget Decision": {
+      "main": [
+        [
+          {
+            "node": "Trigger Emergency Stop",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert Monthly Warning",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert Daily Warning",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Cost Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Emergency Stop": {
+      "main": [
+        [
+          {
+            "node": "Record Hard Stop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Hard Stop": {
+      "main": [
+        [
+          {
+            "node": "Alert Hard Stop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Hard Stop": {
+      "main": [
+        [
+          {
+            "node": "Record Cost Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Monthly Warning": {
+      "main": [
+        [
+          {
+            "node": "Record Cost Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Daily Warning": {
+      "main": [
+        [
+          {
+            "node": "Record Cost Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveExecutionProgress": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "executionTimeout": 300,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "pinData": {},
+  "meta": {
+    "instanceId": ""
+  },
+  "tags": [
+    {
+      "name": "mk-core"
+    },
+    {
+      "name": "mk-budget"
+    }
+  ],
+  "versionId": "mk-06-v1"
+}

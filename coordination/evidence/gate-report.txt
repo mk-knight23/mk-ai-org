@@ -1,42 +1,43 @@
 
-GATE-0 — Contracts frozen: INCOMPLETE
-  [PASS   ] contracts-tests        2 passed, 0 failed
+GATE-0 — Contracts frozen: PASS
+  [PASS   ] contracts-tests        9 passed, 0 failed
   [PASS   ] env-example            present
-  [MISSING] acceptance-matrix      absent
+  [PASS   ] acceptance-matrix      present
   [PASS   ] contract-models        present
   [PASS   ] contract-task          present
 
-GATE-1 — Foundation verified: INCOMPLETE
-  [MISSING] compose-file           absent
-  [MISSING] harden-script          absent
+GATE-1 — Foundation verified: BLOCKED
+  [PASS   ] compose-file           present
+  [PASS   ] harden-script          present
   [BLOCKED] server-provisioned     no evidence file coordination/evidence/server-provisioned.json
   [BLOCKED] containers-running     no evidence file coordination/evidence/containers-running.json
 
-GATE-2 — Core services independently healthy: INCOMPLETE
-  [MISSING] core-tests             zero tests discovered
-  [MISSING] gateway-tests          zero tests discovered
-  [MISSING] telegram-tests         zero tests discovered
-  [MISSING] reliability-tests      zero tests discovered
-  [MISSING] n8n-validator          zero tests discovered
+GATE-2 — Core services independently healthy: FAIL
+  [PASS   ] core-tests             122 passed, 0 failed
+  [PASS   ] gateway-tests          84 passed, 0 failed
+  [FAIL   ] telegram-tests         235 passed, 1 failed
+  [PASS   ] reliability-tests      123 passed, 0 failed
+  [PASS   ] n8n-validator          36 passed, 0 failed
   [BLOCKED] service-health-live    no evidence file coordination/evidence/service-health-live.json
 
-GATE-3 — Integrated workflows working: INCOMPLETE
-  [MISSING] redteam-tests          zero tests discovered
+GATE-3 — Integrated workflows working: BLOCKED
+  [PASS   ] redteam-tests          163 passed, 0 failed
   [BLOCKED] e2e-telegram-task      no evidence file coordination/evidence/e2e-telegram-task.json
   [BLOCKED] e2e-provider-call      no evidence file coordination/evidence/e2e-provider-call.json
   [BLOCKED] e2e-approval           no evidence file coordination/evidence/e2e-approval.json
 
-GATE-4 — Reliability and security passed: INCOMPLETE
-  [MISSING] prohibited-scan        scripts/scan-prohibited-providers.ts does not exist
+GATE-4 — Reliability and security passed: BLOCKED
+  [PASS   ] prohibited-scan        exit=0 scanned 155 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found
   [PASS   ] secrets-scan           exit=0 secrets-scan: CLEAN (/Users/mkazi/AI Automation July/mk-ai-org)
+  [PASS   ] scanner-tests          8 passed, 0 failed
   [BLOCKED] restart-recovery-live  no evidence file coordination/evidence/restart-recovery-live.json
   [BLOCKED] restore-tested-live    no evidence file coordination/evidence/restore-tested-live.json
   [BLOCKED] rollback-tested-live   no evidence file coordination/evidence/rollback-tested-live.json
 
-GATE-5 — Production readiness: INCOMPLETE
+GATE-5 — Production readiness: BLOCKED
   [BLOCKED] cost-inside-budget     no evidence file coordination/evidence/cost-inside-budget.json
-  [MISSING] evidence-index         absent
+  [PASS   ] evidence-index         present
   [BLOCKED] zero-p0                no evidence file coordination/evidence/zero-p0-open.json
 
-Automated tests executed by this run: 2 passed, 0 failed
+Automated tests executed by this run: 780 passed, 1 failed
 Note: a later gate cannot be treated as complete while an earlier gate is not PASS.

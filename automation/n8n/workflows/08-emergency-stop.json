@@ -1,0 +1,946 @@
+{
+  "name": "MK 08 Emergency Stop And Resume",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mk/emergency-stop",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": false,
+          "ignoreBots": true
+        }
+      },
+      "id": "wf08-n01",
+      "name": "Emergency Control Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-1780, 300],
+      "webhookId": "mk-emergency-stop",
+      "notes": "mk:trigger Three controls: stop, resume, status. Called by an operator through the Telegram layer, and by workflow 06 when the monthly hard stop is reached.",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "mk-n8n-webhook-secret",
+          "name": "MK n8n Webhook Shared Secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf08-secret",
+              "leftValue": "={{ $json.headers['x-mk-webhook-secret'] }}",
+              "rightValue": "={{ $env.TELEGRAM_WEBHOOK_SECRET }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf08-n02",
+      "name": "Verify Shared Secret",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-1560, 300],
+      "notes": "mk:secret-verify Nothing downstream of the webhook is reachable without passing this node."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'unauthorized' }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "wf08-n03",
+      "name": "Respond Unauthorized",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-1340, 520],
+      "notes": "Secret mismatch."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf08-actor",
+              "leftValue": "={{ $env.TELEGRAM_ALLOWED_USER_IDS.split(',').map(s => s.trim()).filter(Boolean) }}",
+              "rightValue": "={{ String($json.body.actor) }}",
+              "operator": {
+                "type": "array",
+                "operation": "contains",
+                "rightType": "any"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf08-n04",
+      "name": "Authorize Operator",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-1340, 300],
+      "notes": "The actor must appear in TELEGRAM_ALLOWED_USER_IDS. An empty allow-list authorises nobody, which is the intended fail-closed behaviour."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'forbidden_actor' }) }}",
+        "options": {
+          "responseCode": 403
+        }
+      },
+      "id": "wf08-n05",
+      "name": "Respond Forbidden",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-1120, 520],
+      "notes": "Known secret but unknown operator."
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf08-r-stop",
+                    "leftValue": "={{ $json.body.control }}",
+                    "rightValue": "stop",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "stop"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf08-r-resume",
+                    "leftValue": "={{ $json.body.control }}",
+                    "rightValue": "resume",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "resume"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf08-r-status",
+                    "leftValue": "={{ $json.body.control }}",
+                    "rightValue": "status",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "status"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "bad_request"
+        }
+      },
+      "id": "wf08-n06",
+      "name": "Route Control",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [-1120, 300],
+      "notes": "Outputs in order: stop, resume, status, bad_request."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'bad_control', expected: ['stop', 'resume', 'status'] }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "wf08-n07",
+      "name": "Respond Bad Control",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-900, 700],
+      "notes": "Unknown control verb."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Idempotent: repeating a stop is always safe, so workflow 06 may retry this call.\nINSERT INTO system_flags (id, emergency_stop, intake_blocked, changed_by, changed_at, reason)\nVALUES (1, true, true, $1, now(), $2)\nON CONFLICT (id) DO UPDATE\n  SET emergency_stop = true, intake_blocked = true,\n      changed_by = EXCLUDED.changed_by, changed_at = now(), reason = EXCLUDED.reason\nRETURNING id, emergency_stop, intake_blocked;",
+        "options": {
+          "queryReplacement": "={{ $json.body.actor }}, {{ $json.body.reason || $json.body.trigger || 'operator request' }}"
+        }
+      },
+      "id": "wf08-n08",
+      "name": "Set Emergency Flag",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-900, 60],
+      "notes": "The authoritative flag. Everything else in this branch is enforcement of it. Read by workflow 06 and by the task service on every intake.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://mk-task-service:8080/internal/intake/disable",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-MK-Webhook-Secret",
+              "value": "={{ $env.TELEGRAM_WEBHOOK_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"blocked\": true,\n  \"keep_status_endpoint\": true,\n  \"reason\": {{ JSON.stringify($('Emergency Control Webhook').item.json.body.reason || 'emergency stop') }}\n}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "wf08-n09",
+      "name": "Block New Intake",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-680, 60],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "notes": "keep_status_endpoint:true is explicit — the task service must keep answering /status while intake is blocked. neverError plus continueRegularOutput so a task-service outage cannot abort the rest of the stop sequence."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, project, intent, risk, state, worker, updated_at\nFROM tasks\nWHERE state IN ('running', 'queued') AND risk IN ('high', 'critical')\nORDER BY state, updated_at\nLIMIT 100;",
+        "options": {}
+      },
+      "id": "wf08-n10",
+      "name": "List Risky In Flight",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-460, 60],
+      "alwaysOutputData": true,
+      "notes": "Only high and critical risk work is stopped. Low and medium risk jobs are allowed to finish so the stop does not create half-done state. Read-only.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf08-any-risky",
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf08-n11",
+      "name": "Any Risky Jobs?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-240, 60],
+      "notes": "Guards against issuing a cancel for the empty placeholder item produced by alwaysOutputData."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://mk-task-service:8080/internal/tasks/cancel",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-MK-Webhook-Secret",
+              "value": "={{ $env.TELEGRAM_WEBHOOK_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"task_id\": {{ JSON.stringify($json.id) }},\n  \"from_state\": {{ JSON.stringify($json.state) }},\n  \"to_state\": \"cancelled\",\n  \"drain\": true,\n  \"grace_seconds\": 20,\n  \"rollback_partial_writes\": true\n}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "wf08-n12",
+      "name": "Stop Risky Job Safely",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-20, 60],
+      "onError": "continueRegularOutput",
+      "notes": "drain:true with a 20s grace period and rollback_partial_writes:true — the job is asked to stop cleanly, not killed. 'running' -> 'cancelled' and 'queued' -> 'cancelled' are both legal transitions in LEGAL_TRANSITIONS."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (id, event_id, type, task_id, actor, summary, created_at)\nVALUES (gen_random_uuid(), gen_random_uuid(), 'emergency.stop', NULL, $1, $2, now());",
+        "options": {
+          "queryReplacement": "={{ $('Emergency Control Webhook').item.json.body.actor }}, emergency stop: intake blocked, {{ $('List Risky In Flight').all().filter(i => i.json.id).length }} risky jobs asked to drain, reason: {{ $('Emergency Control Webhook').item.json.body.reason || $('Emergency Control Webhook').item.json.body.trigger || 'operator request' }}"
+        }
+      },
+      "id": "wf08-n13",
+      "name": "Record Emergency Stop",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [200, 60],
+      "notes": "Append-only audit row of type emergency.stop, recording the real count of affected jobs.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $env.TELEGRAM_ALLOWED_USER_IDS.split(',')[0].trim() }}",
+        "text": "=*EMERGENCY STOP ACTIVE*\nnew task intake: blocked\nrisky in-flight jobs asked to drain: {{ $('List Risky In Flight').all().filter(i => i.json.id).length }}\nlow and medium risk jobs: allowed to finish\nstatus queries: still answered\nreason: {{ $('Emergency Control Webhook').item.json.body.reason || $('Emergency Control Webhook').item.json.body.trigger || 'operator request' }}\n\nResume is a separate, checked control — it is not automatic.",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "wf08-n14",
+      "name": "Alert Emergency Stop",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [420, 60],
+      "notes": "Reports exactly what was and was not stopped.",
+      "credentials": {
+        "telegramApi": {
+          "id": "mk-telegram-bot",
+          "name": "MK Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, control: 'stop', emergency_stop: true, intake_blocked: true, risky_jobs_draining: $('List Risky In Flight').all().filter(i => i.json.id).length, status_endpoint_available: true }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "wf08-n15",
+      "name": "Respond Stopped",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [640, 60],
+      "notes": "Idempotent response: repeating the stop returns the same shape."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  (SELECT count(*)::int FROM incidents WHERE state = 'open' AND severity IN ('high', 'critical')) AS open_incidents,\n  (SELECT count(*)::int FROM tasks WHERE state = 'running' AND risk IN ('high', 'critical')) AS risky_still_running,\n  (SELECT coalesce(sum(cost_usd), 0)::numeric(12,4) FROM cost_ledger WHERE recorded_at >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata')) AS month_usd,\n  (SELECT coalesce(bool_or(emergency_stop), false) FROM system_flags) AS emergency_stop;",
+        "options": {}
+      },
+      "id": "wf08-n16",
+      "name": "Read Resume Preconditions",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-900, 300],
+      "alwaysOutputData": true,
+      "notes": "Read-only. Resume is only permitted when the reason for stopping is gone.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf08-res-incidents",
+              "leftValue": "={{ Number($json.open_incidents) }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "wf08-res-running",
+              "leftValue": "={{ Number($json.risky_still_running) }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "wf08-res-budget",
+              "leftValue": "={{ Number($json.month_usd) }}",
+              "rightValue": 15,
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              }
+            },
+            {
+              "id": "wf08-res-ack",
+              "leftValue": "={{ $('Emergency Control Webhook').item.json.body.acknowledged }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf08-n17",
+      "name": "Safe To Resume?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-680, 300],
+      "notes": "Four required conditions: no open high or critical incident, no risky job still running, month spend below MONTHLY_HARD_STOP_USD (15), and an explicit acknowledged:true from the operator. Resume is never implicit."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, control: 'resume', resumed: false, error: 'resume_preconditions_not_met', open_incidents: $json.open_incidents, risky_still_running: $json.risky_still_running, month_usd: $json.month_usd, monthly_hard_stop_usd: 15, acknowledged: $('Emergency Control Webhook').item.json.body.acknowledged === true }) }}",
+        "options": {
+          "responseCode": 409
+        }
+      },
+      "id": "wf08-n18",
+      "name": "Respond Resume Blocked",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-460, 460],
+      "notes": "Returns every failing precondition so the operator can see exactly what to fix."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE system_flags\nSET emergency_stop = false, intake_blocked = false, changed_by = $1, changed_at = now(), reason = $2\nWHERE id = 1 AND emergency_stop IS TRUE\nRETURNING id, emergency_stop, intake_blocked;",
+        "options": {
+          "queryReplacement": "={{ $('Emergency Control Webhook').item.json.body.actor }}, controlled resume acknowledged by operator"
+        }
+      },
+      "id": "wf08-n19",
+      "name": "Clear Emergency Flag",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-460, 300],
+      "alwaysOutputData": true,
+      "notes": "Only clears a flag that is actually set, so a duplicate resume changes nothing.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://mk-task-service:8080/internal/intake/enable",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-MK-Webhook-Secret",
+              "value": "={{ $env.TELEGRAM_WEBHOOK_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"blocked\": false,\n  \"resumed_by\": {{ JSON.stringify($('Emergency Control Webhook').item.json.body.actor) }}\n}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "wf08-n20",
+      "name": "Unblock New Intake",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-240, 300],
+      "onError": "continueRegularOutput",
+      "notes": "Re-enables intake only after the database flag was cleared."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (id, event_id, type, task_id, actor, summary, created_at)\nVALUES (gen_random_uuid(), gen_random_uuid(), 'emergency.resume', NULL, $1, $2, now());",
+        "options": {
+          "queryReplacement": "={{ $('Emergency Control Webhook').item.json.body.actor }}, controlled resume: intake re-enabled, month spend {{ $('Read Resume Preconditions').item.json.month_usd }} of 15"
+        }
+      },
+      "id": "wf08-n21",
+      "name": "Record Emergency Resume",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-20, 300],
+      "notes": "Append-only audit row of type emergency.resume.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $env.TELEGRAM_ALLOWED_USER_IDS.split(',')[0].trim() }}",
+        "text": "=*Emergency stop cleared*\nintake: re-enabled\nresumed by: `{{ $('Emergency Control Webhook').item.json.body.actor }}`\nmonth spend at resume: ${{ $('Read Resume Preconditions').item.json.month_usd }} of $15\nopen high/critical incidents at resume: {{ $('Read Resume Preconditions').item.json.open_incidents }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "wf08-n22",
+      "name": "Alert Resumed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [200, 300],
+      "notes": "Operator-directed notification.",
+      "credentials": {
+        "telegramApi": {
+          "id": "mk-telegram-bot",
+          "name": "MK Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, control: 'resume', resumed: $('Clear Emergency Flag').item.json.id ? true : false, intake_blocked: false }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "wf08-n23",
+      "name": "Respond Resumed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [420, 300],
+      "notes": "resumed:false means the flag was already clear."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  (SELECT coalesce(bool_or(emergency_stop), false) FROM system_flags) AS emergency_stop,\n  (SELECT coalesce(bool_or(intake_blocked), false) FROM system_flags) AS intake_blocked,\n  (SELECT count(*)::int FROM tasks WHERE state IN ('running', 'queued')) AS in_flight,\n  (SELECT count(*)::int FROM tasks WHERE state IN ('failed', 'quarantined') AND updated_at > now() - interval '24 hours') AS failed_24h,\n  (SELECT count(*)::int FROM approvals WHERE state = 'pending' AND expires_at > now()) AS pending_approvals,\n  (SELECT count(*)::int FROM incidents WHERE state = 'open') AS open_incidents,\n  (SELECT coalesce(sum(cost_usd), 0)::numeric(12,4) FROM cost_ledger WHERE recorded_at >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata')) AS month_usd;",
+        "options": {}
+      },
+      "id": "wf08-n24",
+      "name": "Read System Status",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-900, 540],
+      "alwaysOutputData": true,
+      "notes": "Read-only and deliberately on its own branch: /status stays answerable while an emergency stop is active, which is the whole point of separating the flag from the query path.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, control: 'status', emergency_stop: $json.emergency_stop === true, intake_blocked: $json.intake_blocked === true, in_flight: $json.in_flight, failed_24h: $json.failed_24h, pending_approvals: $json.pending_approvals, open_incidents: $json.open_incidents, month_usd: $json.month_usd, monthly_hard_stop_usd: 15 }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "wf08-n25",
+      "name": "Respond Status",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-680, 540],
+      "notes": "Answers even while stopped. No write occurs on this branch."
+    }
+  ],
+  "connections": {
+    "Emergency Control Webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify Shared Secret",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Shared Secret": {
+      "main": [
+        [
+          {
+            "node": "Authorize Operator",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Authorize Operator": {
+      "main": [
+        [
+          {
+            "node": "Route Control",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Forbidden",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Control": {
+      "main": [
+        [
+          {
+            "node": "Set Emergency Flag",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read Resume Preconditions",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read System Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Bad Control",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Emergency Flag": {
+      "main": [
+        [
+          {
+            "node": "Block New Intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Block New Intake": {
+      "main": [
+        [
+          {
+            "node": "List Risky In Flight",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Risky In Flight": {
+      "main": [
+        [
+          {
+            "node": "Any Risky Jobs?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Risky Jobs?": {
+      "main": [
+        [
+          {
+            "node": "Stop Risky Job Safely",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Emergency Stop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stop Risky Job Safely": {
+      "main": [
+        [
+          {
+            "node": "Record Emergency Stop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Emergency Stop": {
+      "main": [
+        [
+          {
+            "node": "Alert Emergency Stop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Emergency Stop": {
+      "main": [
+        [
+          {
+            "node": "Respond Stopped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Resume Preconditions": {
+      "main": [
+        [
+          {
+            "node": "Safe To Resume?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Safe To Resume?": {
+      "main": [
+        [
+          {
+            "node": "Clear Emergency Flag",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Resume Blocked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear Emergency Flag": {
+      "main": [
+        [
+          {
+            "node": "Unblock New Intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unblock New Intake": {
+      "main": [
+        [
+          {
+            "node": "Record Emergency Resume",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Emergency Resume": {
+      "main": [
+        [
+          {
+            "node": "Alert Resumed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Resumed": {
+      "main": [
+        [
+          {
+            "node": "Respond Resumed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read System Status": {
+      "main": [
+        [
+          {
+            "node": "Respond Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveExecutionProgress": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "executionTimeout": 300,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "pinData": {},
+  "meta": {
+    "instanceId": ""
+  },
+  "tags": [
+    {
+      "name": "mk-core"
+    },
+    {
+      "name": "mk-safety"
+    }
+  ],
+  "versionId": "mk-08-v1"
+}

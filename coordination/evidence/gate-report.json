@@ -1,12 +1,12 @@
 {
   "generated_by": "scripts/run-gates.ts",
   "gateStatus": {
-    "gate-0": "INCOMPLETE",
-    "gate-1": "INCOMPLETE",
-    "gate-2": "INCOMPLETE",
-    "gate-3": "INCOMPLETE",
-    "gate-4": "INCOMPLETE",
-    "gate-5": "INCOMPLETE"
+    "gate-0": "PASS",
+    "gate-1": "BLOCKED",
+    "gate-2": "FAIL",
+    "gate-3": "BLOCKED",
+    "gate-4": "BLOCKED",
+    "gate-5": "BLOCKED"
   },
   "results": {
     "gate-0": [
@@ -15,9 +15,9 @@
         "kind": "test-suite",
         "target": "packages/contracts/**/*.test.ts",
         "status": "pass",
-        "detail": "2 passed, 0 failed",
+        "detail": "9 passed, 0 failed",
         "tests": {
-          "pass": 2,
+          "pass": 9,
           "fail": 0
         }
       },
@@ -32,8 +32,8 @@
         "id": "acceptance-matrix",
         "kind": "file",
         "target": "coordination/acceptance-matrix.md",
-        "status": "missing",
-        "detail": "absent"
+        "status": "pass",
+        "detail": "present"
       },
       {
         "id": "contract-models",
@@ -55,15 +55,15 @@
         "id": "compose-file",
         "kind": "file",
         "target": "infra/docker-compose.yml",
-        "status": "missing",
-        "detail": "absent"
+        "status": "pass",
+        "detail": "present"
       },
       {
         "id": "harden-script",
         "kind": "file",
         "target": "infra/harden-server.sh",
-        "status": "missing",
-        "detail": "absent"
+        "status": "pass",
+        "detail": "present"
       },
       {
         "id": "server-provisioned",
@@ -85,10 +85,10 @@
         "id": "core-tests",
         "kind": "test-suite",
         "target": "packages/core/**/*.test.ts",
-        "status": "missing",
-        "detail": "zero tests discovered",
+        "status": "pass",
+        "detail": "122 passed, 0 failed",
         "tests": {
-          "pass": 0,
+          "pass": 122,
           "fail": 0
         }
       },
@@ -96,10 +96,10 @@
         "id": "gateway-tests",
         "kind": "test-suite",
         "target": "packages/gateway/**/*.test.ts",
-        "status": "missing",
-        "detail": "zero tests discovered",
+        "status": "pass",
+        "detail": "84 passed, 0 failed",
         "tests": {
-          "pass": 0,
+          "pass": 84,
           "fail": 0
         }
       },
@@ -107,21 +107,21 @@
         "id": "telegram-tests",
         "kind": "test-suite",
         "target": "packages/telegram/**/*.test.ts",
-        "status": "missing",
-        "detail": "zero tests discovered",
+        "status": "fail",
+        "detail": "235 passed, 1 failed",
         "tests": {
-          "pass": 0,
-          "fail": 0
+          "pass": 235,
+          "fail": 1
         }
       },
       {
         "id": "reliability-tests",
         "kind": "test-suite",
         "target": "packages/reliability/**/*.test.ts",
-        "status": "missing",
-        "detail": "zero tests discovered",
+        "status": "pass",
+        "detail": "123 passed, 0 failed",
         "tests": {
-          "pass": 0,
+          "pass": 123,
           "fail": 0
         }
       },
@@ -129,10 +129,10 @@
         "id": "n8n-validator",
         "kind": "test-suite",
         "target": "automation/n8n/**/*.test.ts",
-        "status": "missing",
-        "detail": "zero tests discovered",
+        "status": "pass",
+        "detail": "36 passed, 0 failed",
         "tests": {
-          "pass": 0,
+          "pass": 36,
           "fail": 0
         }
       },
@@ -148,11 +148,11 @@
       {
         "id": "redteam-tests",
         "kind": "test-suite",
-        "target": "tests/**/*.test.ts",
-        "status": "missing",
-        "detail": "zero tests discovered",
+        "target": "tests/redteam/**/*.test.ts",
+        "status": "pass",
+        "detail": "163 passed, 0 failed",
         "tests": {
-          "pass": 0,
+          "pass": 163,
           "fail": 0
         }
       },
@@ -183,8 +183,8 @@
         "id": "prohibited-scan",
         "kind": "script",
         "target": "scripts/scan-prohibited-providers.ts",
-        "status": "missing",
-        "detail": "scripts/scan-prohibited-providers.ts does not exist"
+        "status": "pass",
+        "detail": "exit=0 scanned 155 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found"
       },
       {
         "id": "secrets-scan",
@@ -192,6 +192,17 @@
         "target": "scripts/scan-secrets.ts",
         "status": "pass",
         "detail": "exit=0 secrets-scan: CLEAN (/Users/mkazi/AI Automation July/mk-ai-org)"
+      },
+      {
+        "id": "scanner-tests",
+        "kind": "test-suite",
+        "target": "tests/scripts/**/*.test.ts",
+        "status": "pass",
+        "detail": "8 passed, 0 failed",
+        "tests": {
+          "pass": 8,
+          "fail": 0
+        }
       },
       {
         "id": "restart-recovery-live",
@@ -227,8 +238,8 @@
         "id": "evidence-index",
         "kind": "file",
         "target": "coordination/evidence-index.md",
-        "status": "missing",
-        "detail": "absent"
+        "status": "pass",
+        "detail": "present"
       },
       {
         "id": "zero-p0",
@@ -240,7 +251,7 @@
     ]
   },
   "totals": {
-    "pass": 2,
-    "fail": 0
+    "pass": 780,
+    "fail": 1
   }
 }

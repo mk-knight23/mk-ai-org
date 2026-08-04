@@ -1,0 +1,338 @@
+{
+  "name": "MK 02 Daily Brief",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "wf02-n01",
+      "name": "Daily 08:00 IST",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-1120, 300],
+      "notes": "mk:trigger Cron '0 8 * * *' evaluated in the workflow timezone. settings.timezone is Asia/Kolkata (IST, UTC+05:30), so this fires at 08:00 IST = 02:30 UTC. The cron string itself is deliberately NOT written in UTC; the timezone declaration is the single source of truth and DST does not apply to IST."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT component, status, checked_at, latency_ms, detail\nFROM health_checks h\nWHERE checked_at = (SELECT max(checked_at) FROM health_checks x WHERE x.component = h.component)\nORDER BY component;",
+        "options": {}
+      },
+      "id": "wf02-n02",
+      "name": "Fetch System Health",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-880, -60],
+      "alwaysOutputData": true,
+      "notes": "Latest health row per component. Read-only.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT coalesce(project, '(unassigned)') AS project, state, count(*)::int AS n\nFROM tasks\nWHERE updated_at > now() - interval '24 hours'\nGROUP BY 1, 2\nORDER BY 1, 2;",
+        "options": {}
+      },
+      "id": "wf02-n03",
+      "name": "Fetch Project Status",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-880, 100],
+      "alwaysOutputData": true,
+      "notes": "Task counts by project and TASK_STATES value over the last 24h. Read-only.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, task_id, action, description, requested_by, expires_at\nFROM approvals\nWHERE state = 'pending' AND expires_at > now()\nORDER BY expires_at ASC\nLIMIT 20;",
+        "options": {}
+      },
+      "id": "wf02-n04",
+      "name": "Fetch Pending Approvals",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-880, 260],
+      "alwaysOutputData": true,
+      "notes": "Only approvals that are still live. Expired ones are reported as failures, not as pending. Read-only.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, project, intent, state, failure, updated_at\nFROM tasks\nWHERE state IN ('failed', 'quarantined') AND updated_at > now() - interval '24 hours'\nORDER BY updated_at DESC\nLIMIT 20;",
+        "options": {}
+      },
+      "id": "wf02-n05",
+      "name": "Fetch Failures 24h",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-880, 420],
+      "alwaysOutputData": true,
+      "notes": "Read-only failure list.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  coalesce(sum(cost_usd) FILTER (WHERE recorded_at >= date_trunc('day', now())), 0)::numeric(12,4) AS day_usd,\n  coalesce(sum(cost_usd) FILTER (WHERE recorded_at >= date_trunc('month', now())), 0)::numeric(12,4) AS month_usd,\n  count(*) FILTER (WHERE recorded_at >= date_trunc('day', now()))::int AS day_calls\nFROM cost_ledger;",
+        "options": {}
+      },
+      "id": "wf02-n06",
+      "name": "Fetch Cost Summary",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-880, 580],
+      "alwaysOutputData": true,
+      "notes": "Aggregates cost_ledger for the brief. Threshold enforcement lives in workflow 06, not here. Read-only.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "numberInputs": 5,
+        "mode": "append",
+        "options": {}
+      },
+      "id": "wf02-n07",
+      "name": "Merge Brief Sections",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.1,
+      "position": [-620, 260],
+      "notes": "Waits for all five read queries before composing. Input order: health, projects, approvals, failures, cost."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const health = $('Fetch System Health').all().map(i => i.json);\nconst projects = $('Fetch Project Status').all().map(i => i.json);\nconst approvals = $('Fetch Pending Approvals').all().map(i => i.json);\nconst failures = $('Fetch Failures 24h').all().map(i => i.json);\nconst cost = ($('Fetch Cost Summary').first() || { json: {} }).json;\nconst pad = (s, n) => String(s === null || s === undefined ? '-' : s).padEnd(n);\nconst lines = [];\nlines.push('*MK Daily Brief*');\nlines.push('generated ' + new Date().toISOString() + ' (stored UTC, delivered 08:00 IST)');\nlines.push('');\nlines.push('*1. System health*');\nif (health.length === 0) { lines.push('no health rows recorded — treat as UNKNOWN, not healthy'); }\nfor (const h of health) { lines.push('- ' + pad(h.component, 14) + (h.status || 'unknown') + ' ' + (h.latency_ms === null || h.latency_ms === undefined ? '' : h.latency_ms + 'ms')); }\nlines.push('');\nlines.push('*2. Project status (24h)*');\nif (projects.length === 0) { lines.push('no task activity'); }\nfor (const p of projects) { lines.push('- ' + pad(p.project, 20) + pad(p.state, 16) + p.n); }\nlines.push('');\nlines.push('*3. Pending approvals*');\nif (approvals.length === 0) { lines.push('none live'); }\nfor (const a of approvals) { lines.push('- ' + a.action + ' | ' + String(a.description || '').slice(0, 70) + ' | expires ' + a.expires_at); }\nlines.push('');\nlines.push('*4. Failures (24h)*');\nif (failures.length === 0) { lines.push('none'); }\nfor (const f of failures) { lines.push('- ' + f.state + ' | ' + (f.intent || '-') + ' | ' + String(f.failure || 'no reason recorded').slice(0, 90)); }\nlines.push('');\nlines.push('*5. Cost*');\nlines.push('- today: $' + (cost.day_usd || 0) + ' across ' + (cost.day_calls || 0) + ' calls');\nlines.push('- month to date: $' + (cost.month_usd || 0));\nlines.push('- daily warning $0.5 | monthly warning $10 | monthly hard stop $15');\nreturn [{ json: { message: lines.join('\\n'), sections: 5, health_rows: health.length, failure_rows: failures.length } }];"
+      },
+      "id": "wf02-n08",
+      "name": "Compose Brief",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-400, 260],
+      "notes": "Deterministic string assembly. No model call: a daily brief must never hallucinate a number, and an empty result is reported as UNKNOWN rather than healthy."
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $env.TELEGRAM_ALLOWED_USER_IDS.split(',')[0].trim() }}",
+        "text": "={{ $json.message }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown",
+          "disable_web_page_preview": true
+        }
+      },
+      "id": "wf02-n09",
+      "name": "Send Daily Brief",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [-180, 260],
+      "notes": "One message to the operator's own Telegram id. Notifying the owner is not an action in ACTIONS_REQUIRING_APPROVAL, so no approval gate is required here.",
+      "credentials": {
+        "telegramApi": {
+          "id": "mk-telegram-bot",
+          "name": "MK Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (id, event_id, type, task_id, actor, summary, created_at)\nVALUES (gen_random_uuid(), gen_random_uuid(), 'health.check', NULL, 'n8n:02-daily-brief', $1, now());",
+        "options": {
+          "queryReplacement": "=daily brief delivered with {{ $('Compose Brief').item.json.sections }} sections, {{ $('Compose Brief').item.json.failure_rows }} failures"
+        }
+      },
+      "id": "wf02-n10",
+      "name": "Audit Brief Delivered",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [40, 260],
+      "notes": "Append-only audit row (AuditRecord). No UPDATE or DELETE is ever issued against audit_log.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Daily 08:00 IST": {
+      "main": [
+        [
+          {
+            "node": "Fetch System Health",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch Project Status",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch Pending Approvals",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch Failures 24h",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch Cost Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch System Health": {
+      "main": [
+        [
+          {
+            "node": "Merge Brief Sections",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Project Status": {
+      "main": [
+        [
+          {
+            "node": "Merge Brief Sections",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Fetch Pending Approvals": {
+      "main": [
+        [
+          {
+            "node": "Merge Brief Sections",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Fetch Failures 24h": {
+      "main": [
+        [
+          {
+            "node": "Merge Brief Sections",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Fetch Cost Summary": {
+      "main": [
+        [
+          {
+            "node": "Merge Brief Sections",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Merge Brief Sections": {
+      "main": [
+        [
+          {
+            "node": "Compose Brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose Brief": {
+      "main": [
+        [
+          {
+            "node": "Send Daily Brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Daily Brief": {
+      "main": [
+        [
+          {
+            "node": "Audit Brief Delivered",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveExecutionProgress": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "executionTimeout": 900,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "pinData": {},
+  "meta": {
+    "instanceId": ""
+  },
+  "tags": [
+    {
+      "name": "mk-core"
+    },
+    {
+      "name": "mk-reporting"
+    }
+  ],
+  "versionId": "mk-02-v1"
+}

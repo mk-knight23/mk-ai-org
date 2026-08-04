@@ -1,0 +1,542 @@
+# =============================================================================
+# MK AI Organization — Phase 1 production topology
+# Owner: Team B (B2 Container Platform)
+# =============================================================================
+# HONESTY HEADER — read this before trusting anything below.
+#   This file has NEVER been started. Docker is not installed on the authoring
+#   machine and no VPS exists. `docker compose config` has NOT been run against
+#   it. Every image tag below was resolved against the live registry (see the
+#   per-image comments and infra/DEPLOY.md "Image provenance"), but the composed
+#   stack itself is UNVALIDATED. Treat this as a reviewable artifact, not a
+#   deployment. First real validation step is `docker compose config` on the host.
+#
+# CONTRACT SOURCES (read, not guessed):
+#   packages/contracts/sql.ts SERVICE_PORTS =
+#     postgres 5432 | litellm 4000 | n8n 5678 | openclaw 8787
+#     task_service 8080 | coolify 8000
+#   packages/contracts/sql.ts NETWORKS = { edge: 'mk-edge', internal: 'mk-internal' }
+#   Env var NAMES come from the frozen ./.env.example. No values appear here.
+#
+# EXPOSURE MODEL
+#   mk-edge     : exactly ONE service (task-service). The reverse proxy that
+#                 Coolify manages (Traefik) is the only other member. Nothing
+#                 else may join this network.
+#   mk-internal : everything else. No host port publishing at all except the
+#                 three admin surfaces below, which bind to 127.0.0.1 ONLY.
+#   127.0.0.1 admin surfaces are reached from the operator laptop over the
+#   tailnet via `tailscale serve` (see infra/tailscale-setup.sh). They are never
+#   reachable from 0.0.0.0. Verify after deploy with:
+#     ss -ltnp | grep -E ':(5432|4000|5678|8787)'   # all must show 127.0.0.1
+#
+# SECRET HANDLING — deliberate deviation, please read
+#   Only `litellm` gets `env_file: .env`, because LiteLLM is the one process that
+#   legitimately needs the raw provider API keys. Every other service uses
+#   explicit `environment:` interpolation (`${NAME}`) so that a worker container
+#   cannot read a provider key it has no business seeing — the whole point of the
+#   scoped LITELLM_VKEY_* virtual keys. `env_file:` injects the ENTIRE file and
+#   would defeat that. No secret VALUES appear in this file; only names.
+#
+#   Compose reads ./infra/.env for BOTH `${...}` interpolation and the litellm
+#   `env_file:`. Place the runtime env file at ./infra/.env (root .gitignore
+#   already ignores `.env` at any depth). `${VAR:?msg}` makes a missing name a
+#   loud parse-time failure, never a silent empty string.
+# =============================================================================
+
+x-logging: &default-logging
+  # Rotation is mandatory: an 80 GB VPS disk is filled by unrotated json-file
+  # logs in weeks. 10m x 3 files x 6 services = 180 MB worst case.
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-hardening: &default-hardening
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  stop_grace_period: 30s
+
+# Sizing target: 4 vCPU / 8 GB VPS (Hetzner CX32 class — see DEPLOY.md costs).
+# Allocated below: 3712 MB. Remaining ~4.3 GB covers the host kernel, tailscaled,
+# the Coolify agent + its own Postgres/Redis, and Traefik. Do NOT raise these
+# limits without re-checking `free -m` on the host first.
+
+services:
+  # ---------------------------------------------------------------------------
+  # postgres — authoritative state. pgvector for embeddings/knowledge base.
+  # ---------------------------------------------------------------------------
+  postgres:
+    # TAG CHOICE: pgvector publishes one image per Postgres major. Tag
+    # `0.8.6-pg17` resolved 2026-08-04 against Docker Hub
+    # (registry-1.docker.io/v2/pgvector/pgvector/manifests/0.8.6-pg17 -> HTTP 200)
+    # to digest sha256:7ae6051efd0e60444282c27c7e141af07f322ce033300e727a49c3dd11075e38.
+    # 0.8.6 was the newest pgvector build (published 2026-07-29). pg17 chosen over
+    # the available pg18 because pg17 has a longer field record and every
+    # dump/restore tool in this repo is exercised against it. Digest pinned so a
+    # retag upstream cannot silently change what runs.
+    image: pgvector/pgvector:0.8.6-pg17@sha256:7ae6051efd0e60444282c27c7e141af07f322ce033300e727a49c3dd11075e38
+    container_name: mk-postgres
+    <<: *default-hardening
+    logging: *default-logging
+    networks:
+      - mk-internal
+    ports:
+      # Loopback ONLY. Operator reaches this over the tailnet via `tailscale serve`.
+      # Never change the left side to 0.0.0.0 or omit the interface.
+      - "127.0.0.1:5432:5432"
+    environment:
+      # ------------------------------------------------------------------
+      # CONTRACT GAP — BLOCKER, raised in coordination/status/team-b.md.
+      # The frozen .env.example defines DATABASE_URL and DATABASE_APP_ROLE but
+      # NOT POSTGRES_DB / POSTGRES_USER / POSTGRES_PASSWORD. The official
+      # Postgres entrypoint cannot initialise a cluster without at least
+      # POSTGRES_PASSWORD. Team B does not own .env.example and did not edit it.
+      # The owner of .env.example must add these three names. Until then this
+      # service fails at `docker compose config` with the message below, which
+      # is the correct behaviour — do not paper over it with a default.
+      # ------------------------------------------------------------------
+      POSTGRES_DB: ${POSTGRES_DB:?CONTRACT GAP - POSTGRES_DB missing from .env.example; see coordination/status/team-b.md}
+      POSTGRES_USER: ${POSTGRES_USER:?CONTRACT GAP - POSTGRES_USER missing from .env.example; see coordination/status/team-b.md}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?CONTRACT GAP - POSTGRES_PASSWORD missing from .env.example; see coordination/status/team-b.md}
+      # scram-sha-256 for every host connection; no trust, no md5.
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+      PGDATA: /var/lib/postgresql/data/pgdata
+      TZ: ${TZ:?TZ missing from .env}
+    command:
+      # Tuned for mem_limit 768m. shared_buffers = 25% of the limit.
+      - postgres
+      - -c
+      - shared_buffers=192MB
+      - -c
+      - effective_cache_size=512MB
+      - -c
+      - work_mem=8MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - max_connections=50
+      - -c
+      - listen_addresses=*
+      - -c
+      - log_min_duration_statement=2000
+      - -c
+      - log_connections=on
+      - -c
+      - log_disconnections=on
+      # WAL kept small; this is a single-node box with nightly logical dumps.
+      - -c
+      - wal_compression=on
+      - -c
+      - max_wal_size=1GB
+    volumes:
+      - mk_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      # pg_isready is the only correct probe here; a TCP check passes while the
+      # cluster is still replaying WAL. $$ escapes for compose interpolation.
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -h 127.0.0.1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    mem_limit: 768m
+    memswap_limit: 768m   # == mem_limit disables swap for this container
+    cpus: 0.75
+    pids_limit: 256
+    shm_size: 128m        # Postgres uses /dev/shm for parallel query workers
+
+  # ---------------------------------------------------------------------------
+  # litellm — the ONLY process holding provider API keys. Issues scoped
+  # virtual keys (LITELLM_VKEY_*) that workers use instead.
+  # ---------------------------------------------------------------------------
+  litellm:
+    # TAG CHOICE: ghcr.io/berriai/litellm. Tag list paged from the GHCR v2 API on
+    # 2026-08-04 (2437 tags). Naming is bare semver (`v1.94.1`), NOT the older
+    # `main-v...-stable` form — those 404 today, which is why we did not guess.
+    # v1.95.0 is current stable (its digest is identical to `main-stable`), but we
+    # pin one release BACK to v1.94.1 (digest resolved HTTP 200 ->
+    # sha256:28b10a635296730007097390939b55f8696ece548530d4ddda3e31c708b4dc81)
+    # so the model gateway gets soak time before a same-week release reaches
+    # production. Bump deliberately, not by drift.
+    image: ghcr.io/berriai/litellm:v1.94.1@sha256:28b10a635296730007097390939b55f8696ece548530d4ddda3e31c708b4dc81
+    container_name: mk-litellm
+    <<: *default-hardening
+    logging: *default-logging
+    networks:
+      - mk-internal
+    ports:
+      - "127.0.0.1:4000:4000"
+    env_file:
+      # Deliberate: see SECRET HANDLING in the header. This is the one service
+      # that needs the provider keys (DEEPSEEK_API_KEY, DASHSCOPE_API_KEY,
+      # ZAI_API_KEY, MOONSHOT_API_KEY, MINIMAX_API_KEY, MINIMAX_GROUP_ID,
+      # QIANFAN_API_KEY, OLLAMA_BASE_URL). No other service gets env_file.
+      - .env
+    environment:
+      # Restated so a reader can see the non-negotiables without opening .env.
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?LITELLM_MASTER_KEY missing from .env}
+      LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?LITELLM_SALT_KEY missing from .env}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL missing from .env}
+      TZ: ${TZ:?TZ missing from .env}
+      STORE_MODEL_IN_DB: "True"
+    command:
+      # Config file is owned by the model-routing team, not Team B. If it is
+      # absent the process exits non-zero on boot — correct, loud failure.
+      - "--config"
+      - "/app/config/config.yaml"
+      - "--port"
+      - "4000"
+      - "--num_workers"
+      - "1"
+    volumes:
+      # Mounted as a DIRECTORY, not a file. Bind-mounting a host directory onto a
+      # file path would create a directory named config.yaml and LiteLLM would
+      # exit with a confusing parse error.
+      - mk_litellm_config:/app/config:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # /health/liveliness and /health/readiness are unauthenticated; bare /health
+      # requires a key AND fires live model calls, so it must not be a probe.
+      # Verified at https://docs.litellm.ai/docs/proxy/health (2026-08-04).
+      # The image is python-slim based; curl is not guaranteed, python is.
+      test:
+        - "CMD-SHELL"
+        - "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:4000/health/readiness',timeout=5).status==200 else 1)\""
+      interval: 30s
+      timeout: 10s
+      retries: 4
+      start_period: 90s
+    mem_limit: 640m
+    memswap_limit: 640m
+    cpus: 0.60
+    pids_limit: 256
+
+  # ---------------------------------------------------------------------------
+  # n8n — automation. Editor UI is an ADMIN surface: loopback + tailnet only.
+  # Production webhooks arrive via task-service on mk-internal, never directly.
+  # ---------------------------------------------------------------------------
+  n8n:
+    # TAG CHOICE: Docker Hub n8nio/n8n. Tag list pulled 2026-08-04. `2.34.0` was
+    # published that same morning (07:37Z) — too fresh for production. Pinned
+    # `2.33.3` (published 2026-07-31, digest resolved HTTP 200 ->
+    # sha256:769d3a624534ff8b5f3316ef71d4653f48794c47e4339436be7a308d6d6a1cc9).
+    # Docker Hub used rather than docker.n8n.io because Docker Hub is the registry
+    # whose tag list and digest we actually verified.
+    image: n8nio/n8n:2.33.3@sha256:769d3a624534ff8b5f3316ef71d4653f48794c47e4339436be7a308d6d6a1cc9
+    container_name: mk-n8n
+    <<: *default-hardening
+    logging: *default-logging
+    networks:
+      - mk-internal
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      # --- identity / URLs -------------------------------------------------
+      N8N_HOST: ${N8N_HOST:?N8N_HOST missing from .env}
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: http          # TLS terminates at the Cloudflare/Traefik edge
+      N8N_PROXY_HOPS: "2"         # Cloudflare -> Traefik. Wrong value = wrong client IPs.
+      # N8N_WEBHOOK_URL is the CURRENT name; plain WEBHOOK_URL is a deprecated
+      # alias that logs a warning. Verified in the n8n docs corpus (llms-full.txt,
+      # fetched 2026-08-04).
+      N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL:?N8N_WEBHOOK_URL missing from .env}
+      # --- database --------------------------------------------------------
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: "5432"
+      DB_POSTGRESDB_DATABASE: ${POSTGRES_DB:?CONTRACT GAP - see postgres service}
+      DB_POSTGRESDB_USER: ${POSTGRES_USER:?CONTRACT GAP - see postgres service}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD:?CONTRACT GAP - see postgres service}
+      DB_POSTGRESDB_SCHEMA: n8n
+      # --- secrets / policy ------------------------------------------------
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?N8N_ENCRYPTION_KEY missing from .env}
+      # NOTE ON N8N_BASIC_AUTH_USER / N8N_BASIC_AUTH_PASSWORD:
+      #   .env.example still lists them, but n8n REMOVED basic auth and JWT in
+      #   version 1.0 ("Removed support for basic auth and JWT", n8n user
+      #   management docs, fetched 2026-08-04). Setting them on 2.x does nothing.
+      #   They are therefore deliberately NOT wired here. Admin access control is
+      #   (a) loopback-only bind, (b) tailnet-only reachability, (c) n8n's own
+      #   owner account. Flagged as a contract note in team-b.md.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "true"   # stops workflow code reading container env
+      N8N_DIAGNOSTICS_ENABLED: "false"       # no outbound telemetry
+      N8N_SECURE_COOKIE: "false"             # loopback http; TLS is at the edge
+      GENERIC_TIMEZONE: ${TZ:?TZ missing from .env}
+      TZ: ${TZ:?TZ missing from .env}
+      # --- disk safety -----------------------------------------------------
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "336"          # 14 days
+      EXECUTIONS_DATA_PRUNE_MAX_COUNT: "5000" # lower than the 10000 default; small disk
+      N8N_USER_FOLDER: /home/node/.n8n
+    volumes:
+      - mk_n8n_data:/home/node/.n8n
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # N8N_ENDPOINT_HEALTH defaults to `healthz` (n8n docs, 2026-08-04).
+      # Image is node-alpine, so busybox wget is present.
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:5678/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 4
+      start_period: 90s
+    mem_limit: 896m
+    memswap_limit: 896m
+    cpus: 0.75
+    pids_limit: 512   # n8n forks task runners
+
+  # ---------------------------------------------------------------------------
+  # openclaw — agent runtime. NO published port at all, on any interface.
+  # Reachable only as http://openclaw:8787 from mk-internal.
+  # ---------------------------------------------------------------------------
+  openclaw:
+    # TAG CHOICE: ghcr.io/openclaw/openclaw is the official registry per
+    # https://docs.openclaw.ai/install/docker (fetched 2026-08-04), which
+    # explicitly warns off unofficial mirrors. Tag list paged from GHCR
+    # (1741 tags); newest release-style tag is `2026.7.1`. `-slim` variant chosen
+    # over `-browser`: the browser variant pulls a full headless browser
+    # (large image, needs shm_size >= 1g) which does not fit the 8 GB / $10-20-a-month
+    # envelope in Phase 1. Digest resolved HTTP 200 ->
+    # sha256:6a31d44b2944e7adcd2b582bf6fb463111264ebca97a0201795b799135bd102c.
+    # If a Phase 2 task genuinely needs browser automation, switch to
+    # 2026.7.1-browser and re-budget RAM first.
+    image: ghcr.io/openclaw/openclaw:2026.7.1-slim@sha256:6a31d44b2944e7adcd2b582bf6fb463111264ebca97a0201795b799135bd102c
+    container_name: mk-openclaw
+    <<: *default-hardening
+    logging: *default-logging
+    networks:
+      - mk-internal
+    # No `ports:` key. Intentional. Internal-only.
+    expose:
+      - "8787"
+    environment:
+      # PORT MISMATCH — cross-team dependency, raised in team-b.md.
+      #   The frozen contract says SERVICE_PORTS.openclaw = 8787.
+      #   The OpenClaw image's own default gateway port is 18789, and the docs
+      #   expose the port through the config file key `gateway.port`, not an env
+      #   var. So the mounted config at /home/node/.openclaw/openclaw.json MUST
+      #   contain gateway.port = 8787 or the healthcheck below fails and nothing
+      #   on mk-internal can reach this service. Whoever owns the OpenClaw config
+      #   must set it. Team B does not own that file and did not invent one.
+      #
+      # `lan` makes the gateway bind the container's own interface instead of
+      # container-loopback. Inside this container "lan" is the mk-internal
+      # interface only — there is no host publish and no mk-edge membership, so
+      # this is not a public exposure.
+      OPENCLAW_GATEWAY_BIND: lan
+      OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:?OPENCLAW_GATEWAY_TOKEN missing from .env}
+      OPENCLAW_CONFIG_PATH: /home/node/.openclaw/openclaw.json
+      # Workers get a SCOPED virtual key, never a provider key.
+      LITELLM_BASE_URL: ${LITELLM_BASE_URL:?LITELLM_BASE_URL missing from .env}
+      LITELLM_VKEY_HERMES: ${LITELLM_VKEY_HERMES:?LITELLM_VKEY_HERMES missing from .env}
+      LITELLM_VKEY_OPENCODE: ${LITELLM_VKEY_OPENCODE:?LITELLM_VKEY_OPENCODE missing from .env}
+      HERMES_WORKSPACE_DIR: ${HERMES_WORKSPACE_DIR:?HERMES_WORKSPACE_DIR missing from .env}
+      OPENCODE_WORKSPACE_DIR: ${OPENCODE_WORKSPACE_DIR:?OPENCODE_WORKSPACE_DIR missing from .env}
+      # Fine-grained PAT, sandbox repos only. Scope is enforced at GitHub, not here.
+      GITHUB_SANDBOX_PAT: ${GITHUB_SANDBOX_PAT:?GITHUB_SANDBOX_PAT missing from .env}
+      MK_ENV: ${MK_ENV:?MK_ENV missing from .env}
+      MK_EMERGENCY_STOP: ${MK_EMERGENCY_STOP:?MK_EMERGENCY_STOP missing from .env}
+      TZ: ${TZ:?TZ missing from .env}
+    volumes:
+      - mk_openclaw_config:/home/node/.openclaw
+      - mk_hermes_workspace:/home/node/.openclaw/workspace
+    depends_on:
+      litellm:
+        condition: service_healthy
+    healthcheck:
+      # `openclaw health` is the documented diagnostic command; there is no
+      # documented HTTP health path, so we do not invent one.
+      test: ["CMD-SHELL", "openclaw health >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 4
+      start_period: 60s
+    mem_limit: 640m
+    memswap_limit: 640m
+    cpus: 0.60
+    pids_limit: 512
+
+  # ---------------------------------------------------------------------------
+  # task-service — the ONLY service on mk-edge. Single public ingress:
+  # Telegram webhook + n8n production webhooks (proxied inward). One choke point
+  # means one place to verify the Telegram secret header and rate-limit.
+  # ---------------------------------------------------------------------------
+  task-service:
+    # FIRST-PARTY IMAGE — no registry tag exists to pin, so it is built from
+    # source. The BASE image inside the Dockerfile is digest-pinned. Building
+    # from source is the honest option here; inventing a registry tag is not.
+    build:
+      context: ..
+      dockerfile: infra/docker/task-service.Dockerfile
+    image: mk-ai-org/task-service:0.1.0   # local tag only; never pushed anywhere
+    container_name: mk-task-service
+    <<: *default-hardening
+    logging: *default-logging
+    networks:
+      - mk-internal
+      - mk-edge
+    # No `ports:`. Traefik (Coolify) reaches this over mk-edge as
+    # http://mk-task-service:8080. Nothing is published to the host.
+    expose:
+      - "8080"
+    environment:
+      PORT: "8080"
+      NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL missing from .env}
+      DATABASE_APP_ROLE: ${DATABASE_APP_ROLE:?DATABASE_APP_ROLE missing from .env}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN missing from .env}
+      # Empty allow-list means the bot answers nobody. That is the safe default
+      # and must stay a hard requirement, not a fallback.
+      TELEGRAM_ALLOWED_USER_IDS: ${TELEGRAM_ALLOWED_USER_IDS?TELEGRAM_ALLOWED_USER_IDS must be DEFINED in .env (may be empty)}
+      TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:?TELEGRAM_WEBHOOK_SECRET missing from .env}
+      TELEGRAM_WEBHOOK_URL: ${TELEGRAM_WEBHOOK_URL:?TELEGRAM_WEBHOOK_URL missing from .env}
+      LITELLM_BASE_URL: ${LITELLM_BASE_URL:?LITELLM_BASE_URL missing from .env}
+      LITELLM_VKEY_TELEGRAM: ${LITELLM_VKEY_TELEGRAM:?LITELLM_VKEY_TELEGRAM missing from .env}
+      OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:?OPENCLAW_GATEWAY_TOKEN missing from .env}
+      OPENCLAW_BASE_URL: http://openclaw:8787
+      N8N_BASE_URL: http://n8n:5678
+      MK_ENV: ${MK_ENV:?MK_ENV missing from .env}
+      MK_PREMIUM_MODELS_ENABLED: ${MK_PREMIUM_MODELS_ENABLED:?MK_PREMIUM_MODELS_ENABLED missing from .env}
+      MK_EMERGENCY_STOP: ${MK_EMERGENCY_STOP:?MK_EMERGENCY_STOP missing from .env}
+      TZ: ${TZ:?TZ missing from .env}
+    volumes:
+      # Append-only event outbox. backup.sh reads it; nothing else writes it.
+      - mk_events:/var/lib/mk/events
+    depends_on:
+      postgres:
+        condition: service_healthy
+      litellm:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 20s
+      timeout: 8s
+      retries: 4
+      start_period: 45s
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    mem_limit: 448m
+    memswap_limit: 448m
+    cpus: 0.50
+    pids_limit: 256
+
+  # ---------------------------------------------------------------------------
+  # backup — runs infra/backup.sh on a schedule via busybox-free Debian cron.
+  # Built FROM the same pinned Postgres image so pg_dump major version always
+  # matches the server. A pg_dump/server major mismatch is a real, silent
+  # data-loss class of bug; this removes it by construction.
+  # ---------------------------------------------------------------------------
+  backup:
+    build:
+      context: ..
+      dockerfile: infra/docker/backup.Dockerfile
+    image: mk-ai-org/backup:0.1.0
+    container_name: mk-backup
+    <<: *default-hardening
+    logging: *default-logging
+    networks:
+      - mk-internal
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL missing from .env}
+      BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:?BACKUP_S3_ENDPOINT missing from .env}
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:?BACKUP_S3_BUCKET missing from .env}
+      BACKUP_S3_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY_ID:?BACKUP_S3_ACCESS_KEY_ID missing from .env}
+      BACKUP_S3_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_ACCESS_KEY:?BACKUP_S3_SECRET_ACCESS_KEY missing from .env}
+      BACKUP_ENCRYPTION_RECIPIENT: ${BACKUP_ENCRYPTION_RECIPIENT:?BACKUP_ENCRYPTION_RECIPIENT missing from .env}
+      TZ: ${TZ:?TZ missing from .env}
+    volumes:
+      # Read-only mounts of everything that must survive a host loss.
+      - mk_n8n_data:/srv/source/n8n:ro
+      - mk_openclaw_config:/srv/source/openclaw:ro
+      - mk_hermes_workspace:/srv/source/hermes:ro
+      - mk_litellm_config:/srv/source/litellm:ro
+      - mk_gateway_config:/srv/source/gateway:ro
+      - mk_events:/srv/source/events:ro
+      # Writable staging + retention state.
+      - mk_backup_staging:/srv/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # A backup container that is "up" but has not produced a backup in 36h is
+      # unhealthy. This is the check that would actually have caught a silent
+      # cron failure. /srv/backups/state/last-success is touched by backup.sh
+      # only after a verified upload.
+      test:
+        - "CMD-SHELL"
+        - "test -f /srv/backups/state/last-success && [ $$(( $$(date +%s) - $$(stat -c %Y /srv/backups/state/last-success) )) -lt 129600 ]"
+      interval: 300s
+      timeout: 10s
+      retries: 2
+      start_period: 180s   # grace on first boot, before the first run
+    mem_limit: 320m
+    memswap_limit: 320m
+    cpus: 0.40
+    pids_limit: 128
+
+# =============================================================================
+networks:
+  # Name pinned to the frozen NETWORKS contract. Declared external because the
+  # reverse proxy (Coolify/Traefik) owns it and must already be attached; if it
+  # does not exist, compose fails loudly instead of quietly creating an isolated
+  # network that Traefik cannot see. Create it once, before first deploy:
+  #   docker network create mk-edge
+  mk-edge:
+    name: mk-edge
+    external: true
+
+  mk-internal:
+    name: mk-internal
+    driver: bridge
+    # NOTE: not `internal: true`. litellm needs egress to model providers, n8n
+    # needs egress to third-party APIs, backup needs egress to S3. Per-service
+    # egress restriction is not expressible on a shared Docker network; it is a
+    # host firewall concern and is documented as a KNOWN LIMITATION in
+    # infra/harden-server.sh. Postgres consequently has more egress than it needs.
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24   # fixed so UFW rules in harden-server.sh can name it
+
+# =============================================================================
+# Named volumes are bound to known host paths under /opt/mk so that backup.sh
+# can read them without root and without a helper container. harden-server.sh
+# creates these directories with least-privilege ownership; if a directory is
+# missing, Docker fails loudly rather than silently creating an empty anonymous
+# volume and "losing" data on the next recreate.
+volumes:
+  mk_pg_data:
+    name: mk_pg_data
+    driver: local
+    driver_opts: { type: none, o: bind, device: /opt/mk/data/postgres }
+  mk_n8n_data:
+    name: mk_n8n_data
+    driver: local
+    driver_opts: { type: none, o: bind, device: /opt/mk/data/n8n }
+  mk_openclaw_config:
+    name: mk_openclaw_config
+    driver: local
+    driver_opts: { type: none, o: bind, device: /opt/mk/data/openclaw }
+  mk_hermes_workspace:
+    name: mk_hermes_workspace
+    driver: local
+    driver_opts: { type: none, o: bind, device: /opt/mk/data/hermes }
+  mk_litellm_config:
+    name: mk_litellm_config
+    driver: local
+    driver_opts: { type: none, o: bind, device: /opt/mk/config/litellm }
+  mk_gateway_config:
+    name: mk_gateway_config
+    driver: local
+    driver_opts: { type: none, o: bind, device: /opt/mk/config/gateway }
+  mk_events:
+    name: mk_events
+    driver: local
+    driver_opts: { type: none, o: bind, device: /opt/mk/data/events }
+  mk_backup_staging:
+    name: mk_backup_staging
+    driver: local
+    driver_opts: { type: none, o: bind, device: /opt/mk/backups }

@@ -1,0 +1,617 @@
+{
+  "name": "MK 03 Health And Incident Monitor",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "*/5 * * * *"
+            }
+          ]
+        }
+      },
+      "id": "wf03-n01",
+      "name": "Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-1560, 300],
+      "notes": "mk:trigger Cron '*/5 * * * *' evaluated in the workflow timezone Asia/Kolkata. A 5-minute interval is timezone-insensitive, but the timezone is still declared so that every timestamp this workflow writes is interpreted consistently with workflows 02 and 07."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Internal service ports come from packages/contracts/sql.ts SERVICE_PORTS.\n// Hostnames are docker service names on the mk-internal network. None of this is secret.\nconst COMPONENTS = [\n  { component: 'postgres',     health_url: 'http://mk-task-service:8080/internal/health/postgres', restartable: true,  critical: true },\n  { component: 'litellm',      health_url: 'http://mk-litellm:4000/health/liveliness',             restartable: true,  critical: true },\n  { component: 'n8n',          health_url: 'http://mk-n8n:5678/healthz',                           restartable: false, critical: true },\n  { component: 'openclaw',     health_url: 'http://mk-openclaw:8787/healthz',                      restartable: true,  critical: false },\n  { component: 'task-service', health_url: 'http://mk-task-service:8080/healthz',                  restartable: true,  critical: true }\n];\n// n8n is marked restartable:false on purpose — this workflow runs inside n8n and must not restart its own host.\nreturn COMPONENTS.map(c => ({ json: c }));"
+      },
+      "id": "wf03-n02",
+      "name": "Component List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-1340, 300],
+      "notes": "Fixed component inventory: postgres, litellm, n8n, openclaw, task-service."
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.health_url }}",
+        "options": {
+          "timeout": 5000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "wf03-n03",
+      "name": "Check Component",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-1120, 300],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "notes": "GET only, 5s timeout, never throws. A transport error must still produce a health row rather than aborting the run."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const src = $('Component List').item.json;\nconst code = $json.statusCode === undefined ? 0 : Number($json.statusCode);\nconst healthy = code >= 200 && code < 300;\nreturn { json: {\n  component: src.component,\n  health_url: src.health_url,\n  restartable: src.restartable === true,\n  critical: src.critical === true,\n  status: healthy ? 'healthy' : 'unhealthy',\n  status_code: code,\n  latency_ms: null,\n  detail: healthy ? 'ok' : ('http_status=' + code)\n} };"
+      },
+      "id": "wf03-n04",
+      "name": "Evaluate Component Health",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-900, 300],
+      "notes": "Deterministic: only 2xx counts as healthy. An absent status code is treated as unhealthy, never as unknown-therefore-fine."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO health_checks (id, component, status, status_code, latency_ms, detail, checked_at)\nVALUES (gen_random_uuid(), $1, $2, $3, NULL, $4, now());",
+        "options": {
+          "queryReplacement": "={{ $json.component }}, {{ $json.status }}, {{ $json.status_code }}, {{ $json.detail }}"
+        }
+      },
+      "id": "wf03-n05",
+      "name": "Record Check Result",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-680, 300],
+      "notes": "Every check, healthy or not, is recorded. Workflow 02 reads the latest row per component.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf03-healthy",
+              "leftValue": "={{ $('Evaluate Component Health').item.json.status }}",
+              "rightValue": "healthy",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf03-n06",
+      "name": "Component Healthy?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-460, 300],
+      "notes": "Healthy components stop here."
+    },
+    {
+      "parameters": {},
+      "id": "wf03-n07",
+      "name": "Healthy No Action",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [-240, 180],
+      "notes": "Explicit terminal branch so no node is left dangling."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- One restart per component per 30-minute window, enforced by the database, not by this workflow.\n-- UNIQUE (component, window_start) makes a second attempt in the same window return zero rows,\n-- which is race-safe even if two executions overlap.\nINSERT INTO component_restarts (id, component, window_start, attempted_at, attempt_no)\nSELECT gen_random_uuid(), $1,\n       to_timestamp(floor(extract(epoch FROM now()) / 1800) * 1800),\n       now(), 1\nWHERE $2 = 'true'\nON CONFLICT (component, window_start) DO NOTHING\nRETURNING id, component, window_start;",
+        "options": {
+          "queryReplacement": "={{ $('Evaluate Component Health').item.json.component }}, {{ $('Evaluate Component Health').item.json.restartable }}"
+        }
+      },
+      "id": "wf03-n08",
+      "name": "Claim Restart Budget",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-240, 420],
+      "alwaysOutputData": true,
+      "notes": "mk:restart-budget The attempt is recorded BEFORE it is performed, so a crash mid-restart still consumes the budget. Non-restartable components (n8n itself) never claim a budget and go straight to escalation.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf03-budget",
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf03-n09",
+      "name": "Restart Budget Claimed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-20, 420],
+      "notes": "False means the single attempt for this window was already used, or the component is not restartable. Either way: escalate, do not retry."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://mk-task-service:8080/internal/components/restart",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-MK-Webhook-Secret",
+              "value": "={{ $env.TELEGRAM_WEBHOOK_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"component\": {{ JSON.stringify($('Evaluate Component Health').item.json.component) }},\n  \"window_start\": {{ JSON.stringify($('Claim Restart Budget').item.json.window_start) }},\n  \"attempt_no\": 1,\n  \"graceful\": true,\n  \"timeout_seconds\": 30\n}",
+        "options": {
+          "timeout": 45000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "wf03-n10",
+      "name": "Attempt Single Restart",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [200, 420],
+      "onError": "continueRegularOutput",
+      "notes": "Exactly one graceful restart. attempt_no is hard-coded to 1: there is no loop and no retryOnFail on this node."
+    },
+    {
+      "parameters": {
+        "amount": 20,
+        "unit": "seconds"
+      },
+      "id": "wf03-n11",
+      "name": "Wait For Component",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [420, 420],
+      "webhookId": "mk-health-restart-wait",
+      "notes": "Bounded settle window before re-checking. Not a trigger."
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Evaluate Component Health').item.json.health_url }}",
+        "options": {
+          "timeout": 5000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "wf03-n12",
+      "name": "Verify Recovery",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [640, 420],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "notes": "The restart is only considered successful if the component answers its own health endpoint afterwards."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf03-recovered",
+              "leftValue": "={{ Number($json.statusCode) }}",
+              "rightValue": 299,
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              }
+            },
+            {
+              "id": "wf03-recovered-2xx",
+              "leftValue": "={{ Number($json.statusCode) }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf03-n13",
+      "name": "Recovered?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [860, 420],
+      "notes": "2xx after the single restart means recovered. Anything else escalates."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (id, event_id, type, task_id, actor, summary, created_at)\nVALUES (gen_random_uuid(), gen_random_uuid(), 'incident.closed', NULL, 'n8n:03-health-monitor', $1, now());",
+        "options": {
+          "queryReplacement": "=component {{ $('Evaluate Component Health').item.json.component }} recovered after one restart attempt"
+        }
+      },
+      "id": "wf03-n14",
+      "name": "Record Recovery",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1080, 300],
+      "notes": "Append-only audit row of type incident.closed.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $env.TELEGRAM_ALLOWED_USER_IDS.split(',')[0].trim() }}",
+        "text": "=*Recovered* `{{ $('Evaluate Component Health').item.json.component }}`\nOne restart attempt succeeded. Health endpoint answered 2xx.",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "wf03-n15",
+      "name": "Notify Recovery",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1300, 300],
+      "notes": "Operator-directed notification.",
+      "credentials": {
+        "telegramApi": {
+          "id": "mk-telegram-bot",
+          "name": "MK Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Requires: CREATE UNIQUE INDEX ... ON incidents (component) WHERE state = 'open';\nINSERT INTO incidents (id, component, severity, state, opened_at, summary, restart_attempted)\nVALUES (gen_random_uuid(), $1, $2, 'open', now(), $3, $4)\nON CONFLICT (component) WHERE state = 'open' DO NOTHING\nRETURNING id, component, severity;",
+        "options": {
+          "queryReplacement": "={{ $('Evaluate Component Health').item.json.component }}, {{ $('Evaluate Component Health').item.json.critical ? 'critical' : 'high' }}, {{ $('Evaluate Component Health').item.json.detail }}, {{ $('Evaluate Component Health').item.json.restartable }}"
+        }
+      },
+      "id": "wf03-n16",
+      "name": "Open Incident",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1080, 560],
+      "alwaysOutputData": true,
+      "notes": "Opens one incident record per component. A partial unique index keeps repeated 5-minute checks from spamming duplicates.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $env.TELEGRAM_ALLOWED_USER_IDS.split(',')[0].trim() }}",
+        "text": "=*Incident* `{{ $('Evaluate Component Health').item.json.component }}` is {{ $('Evaluate Component Health').item.json.status }}\ndetail: {{ $('Evaluate Component Health').item.json.detail }}\nrestart budget for this 30-minute window: exhausted or not permitted\nescalated to operator — no further automatic restart will be attempted",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "wf03-n17",
+      "name": "Alert Operator",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1300, 560],
+      "notes": "Escalation message states plainly that automation has stopped trying.",
+      "credentials": {
+        "telegramApi": {
+          "id": "mk-telegram-bot",
+          "name": "MK Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (id, event_id, type, task_id, actor, summary, created_at)\nVALUES (gen_random_uuid(), gen_random_uuid(), 'incident.opened', NULL, 'n8n:03-health-monitor', $1, now());",
+        "options": {
+          "queryReplacement": "=escalated {{ $('Evaluate Component Health').item.json.component }}: {{ $('Evaluate Component Health').item.json.detail }}"
+        }
+      },
+      "id": "wf03-n18",
+      "name": "Record Escalation",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1520, 560],
+      "notes": "Append-only audit row of type incident.opened.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Component List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Component List": {
+      "main": [
+        [
+          {
+            "node": "Check Component",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Component": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Component Health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Component Health": {
+      "main": [
+        [
+          {
+            "node": "Record Check Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Check Result": {
+      "main": [
+        [
+          {
+            "node": "Component Healthy?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Component Healthy?": {
+      "main": [
+        [
+          {
+            "node": "Healthy No Action",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Claim Restart Budget",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Restart Budget": {
+      "main": [
+        [
+          {
+            "node": "Restart Budget Claimed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restart Budget Claimed?": {
+      "main": [
+        [
+          {
+            "node": "Attempt Single Restart",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Open Incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attempt Single Restart": {
+      "main": [
+        [
+          {
+            "node": "Wait For Component",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait For Component": {
+      "main": [
+        [
+          {
+            "node": "Verify Recovery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Recovery": {
+      "main": [
+        [
+          {
+            "node": "Recovered?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recovered?": {
+      "main": [
+        [
+          {
+            "node": "Record Recovery",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Open Incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Recovery": {
+      "main": [
+        [
+          {
+            "node": "Notify Recovery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open Incident": {
+      "main": [
+        [
+          {
+            "node": "Alert Operator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Operator": {
+      "main": [
+        [
+          {
+            "node": "Record Escalation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveExecutionProgress": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "executionTimeout": 900,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "pinData": {},
+  "meta": {
+    "instanceId": ""
+  },
+  "tags": [
+    {
+      "name": "mk-core"
+    },
+    {
+      "name": "mk-reliability"
+    }
+  ],
+  "versionId": "mk-03-v1"
+}

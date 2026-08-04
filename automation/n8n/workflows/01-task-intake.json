@@ -1,0 +1,846 @@
+{
+  "name": "MK 01 Task Intake",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mk/task-intake",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": false,
+          "ignoreBots": true
+        }
+      },
+      "id": "wf01-n01",
+      "name": "Task Intake Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-1340, 300],
+      "webhookId": "mk-task-intake",
+      "notes": "mk:trigger Receives an EventEnvelope (packages/contracts/events.ts) from the Telegram/OpenClaw layer. Header auth credential + explicit shared-secret comparison downstream.",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "mk-n8n-webhook-secret",
+          "name": "MK n8n Webhook Shared Secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf01-secret",
+              "leftValue": "={{ $json.headers['x-mk-webhook-secret'] }}",
+              "rightValue": "={{ $env.TELEGRAM_WEBHOOK_SECRET }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf01-n02",
+      "name": "Verify Shared Secret",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-1120, 300],
+      "notes": "mk:secret-verify Constant-position gate. Nothing downstream of the webhook is reachable without passing this node."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'unauthorized' }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "wf01-n03",
+      "name": "Respond Unauthorized",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-900, 460],
+      "notes": "No database write happens on this path: rejected calls occur before the idempotency guard, so writing here would be replayable."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const EVENT_TYPES = ['task.received','task.state_changed','task.result','approval.requested','approval.decided','model.call','cost.recorded','health.check','incident.opened','incident.closed','backup.completed','restore.tested','emergency.stop','emergency.resume','policy.violation'];\nconst INTENTS = ['research','content','code','email','automate','status','admin','unknown'];\nconst b = $json.body || {};\nconst errors = [];\nfor (const f of ['id','type','idempotency_key','actor','occurred_at','payload']) {\n  if (b[f] === undefined || b[f] === null || b[f] === '') errors.push('missing:' + f);\n}\nif (b.type !== undefined && !EVENT_TYPES.includes(b.type)) errors.push('bad_event_type');\nif (typeof b.idempotency_key === 'string' && b.idempotency_key.length < 8) errors.push('weak_idempotency_key');\nconst payload = b.payload || {};\nif (typeof payload.goal !== 'string' || payload.goal.trim() === '') errors.push('missing:payload.goal');\nconst declared = typeof payload.intent === 'string' ? payload.intent : 'unknown';\nreturn { json: {\n  valid: errors.length === 0,\n  errors,\n  event_id: b.id || null,\n  event_type: b.type || null,\n  idempotency_key: b.idempotency_key || null,\n  actor: b.actor || null,\n  occurred_at: b.occurred_at || null,\n  project: payload.project || null,\n  goal: (payload.goal || '').slice(0, 4000),\n  declared_intent: INTENTS.includes(declared) ? declared : 'unknown'\n} };"
+      },
+      "id": "wf01-n04",
+      "name": "Validate Envelope",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-900, 180],
+      "notes": "mk:validate Deterministic envelope validation. No model is consulted before the envelope is known-good."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf01-valid",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf01-n05",
+      "name": "Envelope Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-680, 180],
+      "notes": "Rejects malformed envelopes before any state change."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'invalid_envelope', details: $json.errors }) }}",
+        "options": {
+          "responseCode": 422
+        }
+      },
+      "id": "wf01-n06",
+      "name": "Respond Invalid Envelope",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-460, 340],
+      "notes": "Read-only rejection path. Pre-guard paths never write."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO event_inbox (idempotency_key, event_id, event_type, actor, received_at)\nVALUES ($1, $2, $3, $4, now())\nON CONFLICT (idempotency_key) DO NOTHING\nRETURNING id, idempotency_key;",
+        "options": {
+          "queryReplacement": "={{ $json.idempotency_key }}, {{ $json.event_id }}, {{ $json.event_type }}, {{ $json.actor }}"
+        }
+      },
+      "id": "wf01-n07",
+      "name": "Idempotency Guard",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-460, 100],
+      "alwaysOutputData": true,
+      "notes": "mk:idempotency-guard Single insert against the UNIQUE index on event_inbox.idempotency_key. Zero rows returned means this envelope was already processed, so every side effect downstream is skipped. This node dominates every mutating node in the workflow.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf01-first",
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf01-n08",
+      "name": "First Delivery?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-240, 100],
+      "notes": "True only when the guard inserted a new row."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, duplicate: true, idempotency_key: $('Validate Envelope').item.json.idempotency_key }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "wf01-n09",
+      "name": "Respond Duplicate Ignored",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-20, 240],
+      "notes": "Replay is a no-op, exactly as EventEnvelope.idempotency_key requires."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LITELLM_BASE_URL }}/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.LITELLM_VKEY_N8N }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"mk-fast\",\n  \"temperature\": 0,\n  \"max_tokens\": 16,\n  \"messages\": [\n    {\"role\": \"system\", \"content\": \"You classify one task. Reply with exactly one lowercase word from this list and nothing else: research content code email automate status admin unknown\"},\n    {\"role\": \"user\", \"content\": {{ JSON.stringify($('Validate Envelope').item.json.goal) }}}\n  ]\n}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "wf01-n10",
+      "name": "Classify Intent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-20, 0],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "notes": "mk:model-call Model alias mk-fast through the LiteLLM gateway. No provider hostname and no raw model id appear anywhere in this node."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO tasks (id, operator, source, project, intent, risk, worker, model_alias, budget_usd, spent_usd, state, goal, iterations, max_iterations, idempotency_key, created_at, updated_at)\nVALUES (gen_random_uuid(), $1, 'n8n', $2, $3, $4, $5, 'mk-fast', $6, 0, 'validated', $7, 0, 8, $8, now(), now())\nRETURNING id, intent, risk, worker, state;",
+        "options": {
+          "queryReplacement": "={{ $('Validate Envelope').item.json.actor }}, {{ $('Validate Envelope').item.json.project }}, {{ $json.intent }}, {{ $json.risk }}, {{ $json.worker }}, {{ $json.budget_usd }}, {{ $('Validate Envelope').item.json.goal }}, {{ $('Validate Envelope').item.json.idempotency_key }}"
+        }
+      },
+      "id": "wf01-n11",
+      "name": "Insert Task Record",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [200, 0],
+      "notes": "Creates the task in state 'validated' (a legal successor of 'received' per LEGAL_TRANSITIONS).",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const INTENTS = ['research','content','code','email','automate','status','admin','unknown'];\nconst APPROVAL_REQUIRED_INTENTS = ['email','automate'];\nconst raw = ($json.choices && $json.choices[0] && $json.choices[0].message && $json.choices[0].message.content) || '';\nconst suggested = String(raw).trim().toLowerCase().replace(/[^a-z]/g, '');\nconst declared = $('Validate Envelope').item.json.declared_intent;\nlet intent = INTENTS.includes(suggested) ? suggested : 'unknown';\nif (declared !== 'unknown') intent = declared;\nconst WORKER_BY_INTENT = { research: 'hermes', content: 'hermes', code: 'opencode', email: 'n8n', automate: 'n8n', status: 'none', admin: 'reliability', unknown: 'none' };\nconst RISK_BY_INTENT = { research: 'low', content: 'low', code: 'medium', email: 'high', automate: 'high', status: 'low', admin: 'high', unknown: 'medium' };\nreturn { json: {\n  intent,\n  worker: WORKER_BY_INTENT[intent],\n  risk: RISK_BY_INTENT[intent],\n  requires_approval: APPROVAL_REQUIRED_INTENTS.includes(intent),\n  budget_usd: intent === 'research' || intent === 'code' ? 0.5 : 0.05\n} };"
+      },
+      "id": "wf01-n12",
+      "name": "Resolve Intent And Worker",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [200, -180],
+      "notes": "Deterministic mapping. The model may suggest an intent; an operator-declared intent always wins."
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf01-r-research",
+                    "leftValue": "={{ $json.intent }}",
+                    "rightValue": "research",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "research"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf01-r-content",
+                    "leftValue": "={{ $json.intent }}",
+                    "rightValue": "content",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "content"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf01-r-code",
+                    "leftValue": "={{ $json.intent }}",
+                    "rightValue": "code",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "code"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf01-r-approval",
+                    "leftValue": "={{ $json.requires_approval }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "approval_required"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf01-r-status",
+                    "leftValue": "={{ $json.intent }}",
+                    "rightValue": "status",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  },
+                  {
+                    "id": "wf01-r-admin",
+                    "leftValue": "={{ $json.intent }}",
+                    "rightValue": "admin",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "or"
+              },
+              "renameOutput": true,
+              "outputKey": "status_or_admin"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "unknown"
+        }
+      },
+      "id": "wf01-n13",
+      "name": "Route By Intent",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [420, 0],
+      "notes": "Routes to the worker named in packages/contracts/task.ts WORKERS. Order of outputs: research, content, code, approval_required, status_or_admin, unknown."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://mk-openclaw:8787/v1/jobs",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.OPENCLAW_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"worker\": \"hermes\",\n  \"task_id\": {{ JSON.stringify($('Insert Task Record').item.json.id) }},\n  \"intent\": \"research\",\n  \"model_alias\": \"mk-research\",\n  \"goal\": {{ JSON.stringify($('Validate Envelope').item.json.goal) }},\n  \"max_iterations\": 8,\n  \"max_execution_seconds\": 900\n}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "wf01-n14",
+      "name": "Dispatch Research Worker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, -260],
+      "notes": "Hands the task to the hermes worker via the internal OpenClaw gateway on the mk-internal network."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://mk-openclaw:8787/v1/jobs",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.OPENCLAW_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"worker\": \"hermes\",\n  \"task_id\": {{ JSON.stringify($('Insert Task Record').item.json.id) }},\n  \"intent\": \"content\",\n  \"model_alias\": \"mk-routine\",\n  \"goal\": {{ JSON.stringify($('Validate Envelope').item.json.goal) }},\n  \"max_iterations\": 8,\n  \"max_execution_seconds\": 900\n}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "wf01-n15",
+      "name": "Dispatch Content Worker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, -120],
+      "notes": "Content drafting only. Publishing is a separate approval-gated action."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://mk-openclaw:8787/v1/jobs",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.OPENCLAW_GATEWAY_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"worker\": \"opencode\",\n  \"task_id\": {{ JSON.stringify($('Insert Task Record').item.json.id) }},\n  \"intent\": \"code\",\n  \"model_alias\": \"mk-code\",\n  \"fallback_model_alias\": \"mk-code-fallback\",\n  \"goal\": {{ JSON.stringify($('Validate Envelope').item.json.goal) }},\n  \"max_iterations\": 8,\n  \"max_execution_seconds\": 900\n}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "wf01-n16",
+      "name": "Dispatch Code Worker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 20],
+      "notes": "Sandbox repositories only. Merging to main is a separate approval-gated action."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://mk-task-service:8080/approvals",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-MK-Webhook-Secret",
+              "value": "={{ $env.TELEGRAM_WEBHOOK_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"task_id\": {{ JSON.stringify($('Insert Task Record').item.json.id) }},\n  \"action\": {{ JSON.stringify($json.intent === 'email' ? 'email_new_recipient' : 'production_deploy') }},\n  \"requested_by\": {{ JSON.stringify($('Validate Envelope').item.json.actor) }},\n  \"description\": {{ JSON.stringify($('Validate Envelope').item.json.goal) }},\n  \"ttl_seconds\": 900\n}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "wf01-n17",
+      "name": "Request Approval Gate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 160],
+      "notes": "mk:approval-request APPROVAL_REQUIRED_INTENTS (email, automate) never reach a worker directly. This node only asks; workflow 04 decides."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT state, count(*)::int AS n\nFROM tasks\nWHERE operator = $1 AND created_at > now() - interval '7 days'\nGROUP BY state\nORDER BY state;",
+        "options": {
+          "queryReplacement": "={{ $('Validate Envelope').item.json.actor }}"
+        }
+      },
+      "id": "wf01-n18",
+      "name": "Answer Status Query",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [680, 300],
+      "notes": "Read-only. Status must stay answerable even while an emergency stop is active.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE tasks SET state = 'quarantined', failure = 'unclassified_intent', updated_at = now()\nWHERE id = $1 AND state = 'validated'\nRETURNING id, state;",
+        "options": {
+          "queryReplacement": "={{ $('Insert Task Record').item.json.id }}"
+        }
+      },
+      "id": "wf01-n19",
+      "name": "Quarantine Unknown Intent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [680, 440],
+      "notes": "Unclassifiable work is quarantined for an operator decision, never guessed at.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, duplicate: false, task_id: $('Insert Task Record').item.json.id, intent: $('Resolve Intent And Worker').item.json.intent, worker: $('Resolve Intent And Worker').item.json.worker, state: $('Insert Task Record').item.json.state }) }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "id": "wf01-n20",
+      "name": "Acknowledge Task",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [940, 20],
+      "notes": "Single acknowledgement shape for every route: ok, task_id, intent, worker, state."
+    }
+  ],
+  "connections": {
+    "Task Intake Webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify Shared Secret",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Shared Secret": {
+      "main": [
+        [
+          {
+            "node": "Validate Envelope",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Envelope": {
+      "main": [
+        [
+          {
+            "node": "Envelope Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Envelope Valid?": {
+      "main": [
+        [
+          {
+            "node": "Idempotency Guard",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Invalid Envelope",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Idempotency Guard": {
+      "main": [
+        [
+          {
+            "node": "First Delivery?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First Delivery?": {
+      "main": [
+        [
+          {
+            "node": "Classify Intent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Duplicate Ignored",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Intent": {
+      "main": [
+        [
+          {
+            "node": "Resolve Intent And Worker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Intent And Worker": {
+      "main": [
+        [
+          {
+            "node": "Insert Task Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Task Record": {
+      "main": [
+        [
+          {
+            "node": "Route By Intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route By Intent": {
+      "main": [
+        [
+          {
+            "node": "Dispatch Research Worker",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dispatch Content Worker",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dispatch Code Worker",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Request Approval Gate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer Status Query",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Quarantine Unknown Intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dispatch Research Worker": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dispatch Content Worker": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dispatch Code Worker": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request Approval Gate": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer Status Query": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Quarantine Unknown Intent": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveExecutionProgress": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "executionTimeout": 900,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "pinData": {},
+  "meta": {
+    "instanceId": ""
+  },
+  "tags": [
+    {
+      "name": "mk-core"
+    },
+    {
+      "name": "mk-intake"
+    }
+  ],
+  "versionId": "mk-01-v1"
+}

@@ -1,0 +1,610 @@
+{
+  "name": "MK 04 Approval Manager",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mk/approval",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": false,
+          "ignoreBots": true
+        }
+      },
+      "id": "wf04-n01",
+      "name": "Approval Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-1560, 300],
+      "webhookId": "mk-approval",
+      "notes": "mk:trigger Two actions: create an approval, or decide one. Header auth credential plus an explicit shared-secret comparison downstream.",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "mk-n8n-webhook-secret",
+          "name": "MK n8n Webhook Shared Secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf04-secret",
+              "leftValue": "={{ $json.headers['x-mk-webhook-secret'] }}",
+              "rightValue": "={{ $env.TELEGRAM_WEBHOOK_SECRET }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf04-n02",
+      "name": "Verify Shared Secret",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-1340, 300],
+      "notes": "mk:secret-verify Nothing downstream of the webhook is reachable without passing this node."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'unauthorized' }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "wf04-n03",
+      "name": "Respond Unauthorized",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-1120, 480],
+      "notes": "No detail is leaked about which check failed."
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf04-r-create",
+                    "leftValue": "={{ $json.body.action_kind }}",
+                    "rightValue": "create",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "create"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf04-r-decide",
+                    "leftValue": "={{ $json.body.action_kind }}",
+                    "rightValue": "decide",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "decide"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "bad_request"
+        }
+      },
+      "id": "wf04-n04",
+      "name": "Route Approval Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [-1120, 240],
+      "notes": "Outputs in order: create, decide, bad_request."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const crypto = require('crypto');\n// packages/contracts/approval.ts — APPROVAL_TTL_SECONDS and TOKEN_BYTES are frozen contract values.\nconst APPROVAL_TTL_SECONDS = 900;\nconst TOKEN_BYTES = 32;\nconst ACTIONS_REQUIRING_APPROVAL = ['publish_public_content','email_new_recipient','cold_outreach','payment','purchase','subscription','production_deploy','merge_main','destructive_db','file_delete','credential_change','firewall_change','activate_downloaded_skill'];\nconst b = $('Approval Webhook').item.json.body || {};\n// Canonical JSON: keys sorted at every depth so the hash is stable across serializers.\nfunction canonical(v) {\n  if (v === null || typeof v !== 'object') return JSON.stringify(v === undefined ? null : v);\n  if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';\n  return '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';\n}\nconst bound = {\n  task_id: b.task_id === undefined ? null : b.task_id,\n  action: b.action === undefined ? null : b.action,\n  description: b.description === undefined ? null : b.description,\n  requested_by: b.requested_by === undefined ? null : b.requested_by,\n  target: b.target === undefined ? null : b.target\n};\nconst payload_hash = crypto.createHash('sha256').update(canonical(bound), 'utf8').digest('hex');\nconst token = crypto.randomBytes(TOKEN_BYTES).toString('base64url');\nconst token_hash = crypto.createHash('sha256').update(token, 'utf8').digest('hex');\nconst expires_at = new Date(Date.now() + APPROVAL_TTL_SECONDS * 1000).toISOString();\nconst valid_action = ACTIONS_REQUIRING_APPROVAL.indexOf(bound.action) !== -1;\nreturn { json: {\n  valid_action,\n  action: bound.action,\n  task_id: bound.task_id,\n  description: String(bound.description || '').slice(0, 500),\n  requested_by: String(bound.requested_by || ''),\n  payload_hash,\n  token,\n  token_hash,\n  expires_at,\n  ttl_seconds: APPROVAL_TTL_SECONDS\n} };"
+      },
+      "id": "wf04-n05",
+      "name": "Hash Canonical Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-880, 80],
+      "notes": "mk:payload-hash Binds the approval to one exact payload: approving this hash approves nothing else. Mints a 32-byte one-time token, stores only its sha256, and sets expires_at from APPROVAL_TTL_SECONDS = 900. Requires NODE_FUNCTION_ALLOW_BUILTIN=crypto on the n8n instance."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO approvals (id, task_id, action, description, payload_hash, token_hash, state, requested_by, decided_by, reason, created_at, expires_at, decided_at)\nSELECT gen_random_uuid(), $1, $2, $3, $4, $5, 'pending', $6, NULL, NULL, now(), $7::timestamptz, NULL\nWHERE $8 = 'true'\nRETURNING id, action, state, expires_at, requested_by;",
+        "options": {
+          "queryReplacement": "={{ $json.task_id }}, {{ $json.action }}, {{ $json.description }}, {{ $json.payload_hash }}, {{ $json.token_hash }}, {{ $json.requested_by }}, {{ $json.expires_at }}, {{ $json.valid_action }}"
+        }
+      },
+      "id": "wf04-n06",
+      "name": "Insert Approval",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-660, 80],
+      "alwaysOutputData": true,
+      "notes": "The raw token is never written to the database, only token_hash. An action outside ACTIONS_REQUIRING_APPROVAL inserts nothing (the WHERE guard returns zero rows).",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Hash Canonical Payload').item.json.requested_by }}",
+        "text": "=*Approval required*\naction: `{{ $('Hash Canonical Payload').item.json.action }}`\nexact effect: {{ $('Hash Canonical Payload').item.json.description }}\npayload hash: `{{ $('Hash Canonical Payload').item.json.payload_hash }}`\nexpires: {{ $('Hash Canonical Payload').item.json.expires_at }} (TTL 900s)\none-time token: `{{ $('Hash Canonical Payload').item.json.token }}`\n\nThe requester may not approve their own request. A second authorised operator must decide.",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "wf04-n07",
+      "name": "Send Approval Prompt",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [-440, 80],
+      "notes": "The raw token is delivered out of band and only here. This workflow saves no execution data, so the token is not persisted by n8n.",
+      "credentials": {
+        "telegramApi": {
+          "id": "mk-telegram-bot",
+          "name": "MK Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: $('Insert Approval').item.json.id !== undefined, approval_id: $('Insert Approval').item.json.id || null, payload_hash: $('Hash Canonical Payload').item.json.payload_hash, expires_at: $('Hash Canonical Payload').item.json.expires_at, ttl_seconds: 900 }) }}",
+        "options": {
+          "responseCode": 201
+        }
+      },
+      "id": "wf04-n08",
+      "name": "Respond Approval Created",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-220, 80],
+      "notes": "The HTTP response deliberately does NOT contain the token."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, task_id, action, description, payload_hash, token_hash, state, requested_by, decided_by, created_at, expires_at, decided_at\nFROM approvals\nWHERE id = $1;",
+        "options": {
+          "queryReplacement": "={{ $json.body.approval_id }}"
+        }
+      },
+      "id": "wf04-n09",
+      "name": "Load Approval",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-880, 320],
+      "alwaysOutputData": true,
+      "notes": "Read-only lookup. Zero rows is the not_found failure reason.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const crypto = require('crypto');\n// APPROVAL_FAILURE_REASONS from packages/contracts/approval.ts\nconst body = $('Approval Webhook').item.json.body || {};\nconst row = ($json && $json.id) ? $json : null;\nconst allowed = String($env.TELEGRAM_ALLOWED_USER_IDS || '').split(',').map(s => s.trim()).filter(Boolean);\nconst decided_by = String(body.decided_by === undefined ? '' : body.decided_by);\nconst requested_by = row ? String(row.requested_by === undefined ? '' : row.requested_by) : '';\nlet reason = null;\nif (!row) {\n  reason = 'not_found';\n} else if (row.state !== 'pending') {\n  reason = 'already_decided';\n} else if (new Date(row.expires_at).getTime() <= Date.now()) {\n  reason = 'expired';\n} else if (allowed.length === 0 || allowed.indexOf(decided_by) === -1) {\n  reason = 'unauthorized_user';\n} else if (requested_by !== '' && requested_by === decided_by) {\n  // No self-approval: the operator who requested the action may never be the operator who decides it.\n  reason = 'self_approval';\n} else {\n  const supplied = crypto.createHash('sha256').update(String(body.token === undefined ? '' : body.token), 'utf8').digest('hex');\n  const a = Buffer.from(supplied, 'hex');\n  const b = Buffer.from(String(row.token_hash || ''), 'hex');\n  const tokenOk = a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);\n  if (!tokenOk) {\n    reason = 'token_mismatch';\n  } else if (String(body.payload_hash || '') !== String(row.payload_hash || '')) {\n    reason = 'payload_mismatch';\n  }\n}\nconst decision = body.decision === 'approve' ? 'approved' : 'rejected';\nreturn { json: {\n  accepted: reason === null,\n  reason,\n  approval_id: row ? row.id : null,\n  task_id: row ? row.task_id : null,\n  action: row ? row.action : null,\n  requested_by,\n  decided_by,\n  next_state: reason === null ? decision : null\n} };"
+      },
+      "id": "wf04-n10",
+      "name": "Validate Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-660, 320],
+      "notes": "mk:approval-validate Checks every APPROVAL_FAILURE_REASONS case: not_found, already_decided, expired, unauthorized_user, self_approval (requested_by must differ from decided_by), token_mismatch (timing-safe sha256 compare), payload_mismatch."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "wf04-accepted",
+              "leftValue": "={{ $json.accepted }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf04-n11",
+      "name": "Decision Accepted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-440, 320],
+      "notes": "mk:approval-gate Only an accepted decision may change approval state."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE approvals\nSET state = $1, decided_by = $2, decided_at = now(), reason = $3\nWHERE id = $4 AND state = 'pending' AND expires_at > now() AND requested_by <> $2\nRETURNING id, state, decided_by, decided_at;",
+        "options": {
+          "queryReplacement": "={{ $json.next_state }}, {{ $json.decided_by }}, {{ $json.reason }}, {{ $json.approval_id }}"
+        }
+      },
+      "id": "wf04-n12",
+      "name": "Apply Decision",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-220, 240],
+      "alwaysOutputData": true,
+      "notes": "The WHERE clause repeats every invariant the code node already checked — pending, not expired, and requested_by <> decided_by — so the database refuses self-approval even if this workflow is edited later.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (id, event_id, type, task_id, actor, summary, created_at)\nVALUES (gen_random_uuid(), gen_random_uuid(), 'approval.decided', $1, $2, $3, now());",
+        "options": {
+          "queryReplacement": "={{ $('Validate Decision').item.json.task_id }}, {{ $('Validate Decision').item.json.decided_by }}, approval {{ $('Validate Decision').item.json.approval_id }} action {{ $('Validate Decision').item.json.action }} -> {{ $('Validate Decision').item.json.next_state }} (requested_by {{ $('Validate Decision').item.json.requested_by }})"
+        }
+      },
+      "id": "wf04-n13",
+      "name": "Record Decision Audit",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [0, 240],
+      "notes": "Append-only AuditRecord of type approval.decided. Records both parties.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Validate Decision').item.json.requested_by }}",
+        "text": "=*Approval {{ $('Validate Decision').item.json.next_state }}*\naction: `{{ $('Validate Decision').item.json.action }}`\napproval id: `{{ $('Validate Decision').item.json.approval_id }}`\ndecided by: `{{ $('Validate Decision').item.json.decided_by }}`",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "wf04-n14",
+      "name": "Notify Decision",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [220, 240],
+      "notes": "Requester is told the outcome. The token is not repeated.",
+      "credentials": {
+        "telegramApi": {
+          "id": "mk-telegram-bot",
+          "name": "MK Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, approval_id: $('Validate Decision').item.json.approval_id, state: $('Apply Decision').item.json.state || null, rows_changed: $('Apply Decision').item.json.id ? 1 : 0 }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "wf04-n15",
+      "name": "Respond Decision Applied",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [440, 240],
+      "notes": "rows_changed = 0 means the database rejected the update even though the code node accepted it. That is reported, not hidden."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (id, event_id, type, task_id, actor, summary, created_at)\nVALUES (gen_random_uuid(), gen_random_uuid(), 'policy.violation', $1, $2, $3, now());",
+        "options": {
+          "queryReplacement": "={{ $json.task_id }}, {{ $json.decided_by }}, approval decision refused: {{ $json.reason }}"
+        }
+      },
+      "id": "wf04-n16",
+      "name": "Record Rejected Decision",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-220, 460],
+      "notes": "Every refused decision (including an attempted self_approval) is written as a policy.violation audit row.",
+      "credentials": {
+        "postgres": {
+          "id": "mk-postgres-app",
+          "name": "MK Postgres App Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'approval_refused', reason: $('Validate Decision').item.json.reason }) }}",
+        "options": {
+          "responseCode": 409
+        }
+      },
+      "id": "wf04-n17",
+      "name": "Respond Decision Refused",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [0, 460],
+      "notes": "Returns the exact APPROVAL_FAILURE_REASONS value so the caller cannot mistake refusal for success."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'bad_request', expected: ['create', 'decide'] }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "wf04-n18",
+      "name": "Respond Bad Request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-880, 560],
+      "notes": "Unknown action_kind."
+    }
+  ],
+  "connections": {
+    "Approval Webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify Shared Secret",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Shared Secret": {
+      "main": [
+        [
+          {
+            "node": "Route Approval Action",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Approval Action": {
+      "main": [
+        [
+          {
+            "node": "Hash Canonical Payload",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Load Approval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Bad Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hash Canonical Payload": {
+      "main": [
+        [
+          {
+            "node": "Insert Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Approval": {
+      "main": [
+        [
+          {
+            "node": "Send Approval Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Approval Prompt": {
+      "main": [
+        [
+          {
+            "node": "Respond Approval Created",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Approval": {
+      "main": [
+        [
+          {
+            "node": "Validate Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Decision": {
+      "main": [
+        [
+          {
+            "node": "Decision Accepted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decision Accepted?": {
+      "main": [
+        [
+          {
+            "node": "Apply Decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Rejected Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply Decision": {
+      "main": [
+        [
+          {
+            "node": "Record Decision Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Decision Audit": {
+      "main": [
+        [
+          {
+            "node": "Notify Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Decision": {
+      "main": [
+        [
+          {
+            "node": "Respond Decision Applied",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Rejected Decision": {
+      "main": [
+        [
+          {
+            "node": "Respond Decision Refused",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveExecutionProgress": false,
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "executionTimeout": 300,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "pinData": {},
+  "meta": {
+    "instanceId": ""
+  },
+  "tags": [
+    {
+      "name": "mk-core"
+    },
+    {
+      "name": "mk-governance"
+    }
+  ],
+  "versionId": "mk-04-v1"
+}

@@ -76,36 +76,45 @@ dependency is exactly what this catches. Anything genuinely skipped (binary
 extension, embedded NUL byte, over 5 MB, symlink) is **reported on a `SKIPPED` line**,
 never dropped in silence.
 
-### The two-pass detail that matters
+### The boundary detail that matters
 
-Each line is scanned twice with the **same frozen patterns**: once raw, and once with
-token delimiters (`_ . - / \`) flattened to spaces.
+The frozen patterns use `(?<![a-z0-9])` … `(?![a-z0-9])` rather than `\b`. This is
+load-bearing, and it is worth understanding before anyone "tidies" it back.
 
-The second pass exists because the frozen patterns are `\b`-anchored, and `\b` does
-not fire between an underscore and a letter — underscore is a word character. A
-raw-only scan therefore **misses the single highest-value case**, a leaked western
-credential written the way credentials are always written:
+`\b` treats underscore as a word character, so `\b` never fires between `_` and a
+letter. Under the original `\b` anchoring the gate **could not see the single
+highest-value case it exists to catch** — a leaked western credential written the way
+credentials are always written:
 
 ```
-OPENAI_API_KEY=            # raw scan: NO MATCH.  two-pass scan: caught
-ANTHROPIC_API_KEY=         # raw scan: NO MATCH.  two-pass scan: caught
-GEMINI_API_KEY=            # raw scan: NO MATCH.  two-pass scan: caught
-AZURE_OPENAI_KEY=          # raw scan: NO MATCH.  two-pass scan: caught
+OPENAI_API_KEY=abc         # \b anchoring: NO MATCH.  current patterns: caught
+ANTHROPIC_API_KEY=abc      # \b anchoring: NO MATCH.  current patterns: caught
+GEMINI_API_KEY=abc         # \b anchoring: NO MATCH.  current patterns: caught
+AZURE_OPENAI_ENDPOINT=x    # \b anchoring: NO MATCH.  current patterns: caught
 ```
 
-The raw pass is still required, because several patterns depend on a literal hyphen
-(`gpt-[0-9]`, `grok-`, `claude-`, `o1-preview`) which normalisation would destroy.
-Hits from both passes are unioned and deduplicated per line.
+Team D found this against the frozen helper during the Phase 1 build; Agent 02 fixed it
+at the source on 2026-08-04. Recorded in
+`coordination/decisions/0006-prohibited-pattern-boundaries.md`.
 
-This **does not change policy**. It applies the frozen patterns to more views of the
-same text. `PROHIBITED_PROVIDER_PATTERNS` remains the single source of truth.
+Two permanent regression tests in `packages/gateway/prohibited-scan.test.ts` hold the
+line in both directions, and both should be considered load-bearing:
 
-> **Open item for the contracts owner (Agent 02).** `findProhibitedMatches()` in
-> `packages/contracts/models.ts` still has the underscore hole, because it does only
-> the raw pass. Any team calling that helper directly on a raw string is exposed.
-> Team D's scanner compensates for itself; it cannot compensate for other callers.
-> This is pinned by a deliberately failing-on-fix test in
-> `packages/gateway/prohibited-scan.test.ts` ("KNOWN GAP ...").
+- *"REGRESSION (underscore boundary)"* — `<VENDOR>_API_KEY=` shapes are caught, and
+  `_`, `-`, `.`, `/` and space each act as a boundary.
+- *"REGRESSION (no false positives)"* — approved provider key names, every approved
+  model id, and longer words merely containing a vendor substring (`openaid-tooling`)
+  are **not** flagged. A gate that cries wolf gets switched off.
+
+> **Historical note, so it is not re-added.** While F-3 was open, the scanner ran a
+> second pass over each line with delimiters flattened to spaces, to compensate. Once
+> the patterns were fixed, that pass was measured across 139,776 adversarial strings
+> and all 37,526 repository lines: it found **0** matches the raw pass missed, while
+> the raw pass found **48,143** the flattened pass missed. Flattening only ever swaps
+> one non-`[a-z0-9]` character for another, which the boundary lookarounds cannot
+> distinguish, so it can never enable a boundary the delimiter did not already enable —
+> while destroying every pattern with an internal literal delimiter. It was strictly
+> dominated and has been removed. See the `HISTORY` comment on `scanText`.
 
 ### Adding an exclusion
 

@@ -1,0 +1,472 @@
+# GENERATED FILE — do not hand-edit.
+# Source of truth: packages/gateway/litellm-config.ts (+ provider-registry.ts, alias-routes.ts).
+# Regenerate: node packages/gateway/litellm-config.ts
+#
+# Every credential below is an os.environ/<NAME> reference. This file contains
+# no secret values and the generator never reads one, so committing it is safe.
+#
+# model_name is always an application alias. *-fbN entries are router-internal
+# fallback deployments; applications must never call them directly.
+#
+# No api_base is set for hosted providers: the LiteLLM provider integration owns
+# the endpoint. The DashScope regional base is workspace-templated and MUST be
+# confirmed per account before production traffic. Baidu Qianfan is intentionally
+# absent — see LITELLM_PROVIDER_PREFIX in the generator for the reason.
+#
+# mk_priceable: false means the model has no published price, so the cost
+# estimator refuses to price it and the budget guard blocks the call.
+# Expected proxy port: 4000
+model_list:
+  - model_name: mk-fast
+    litellm_params:
+      model: zai/glm-4.7-flashx
+      timeout: 30
+      num_retries: 2
+      api_key: os.environ/ZAI_API_KEY
+    model_info:
+      mk_alias: mk-fast
+      mk_role: primary
+      mk_provider: zai
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: 200000
+  - model_name: mk-fast-fb1
+    litellm_params:
+      model: zai/glm-4.7-flash
+      timeout: 30
+      num_retries: 2
+      api_key: os.environ/ZAI_API_KEY
+    model_info:
+      mk_alias: mk-fast
+      mk_role: fallback-1
+      mk_provider: zai
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: 200000
+  - model_name: mk-fast-fb2
+    litellm_params:
+      model: deepseek/deepseek-v4-flash
+      timeout: 30
+      num_retries: 2
+      api_key: os.environ/DEEPSEEK_API_KEY
+    model_info:
+      mk_alias: mk-fast
+      mk_role: fallback-2
+      mk_provider: deepseek
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: 1000000
+  - model_name: mk-routine
+    litellm_params:
+      model: deepseek/deepseek-v4-flash
+      timeout: 90
+      num_retries: 2
+      api_key: os.environ/DEEPSEEK_API_KEY
+    model_info:
+      mk_alias: mk-routine
+      mk_role: primary
+      mk_provider: deepseek
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: 1000000
+  - model_name: mk-routine-fb1
+    litellm_params:
+      model: zai/glm-4.7-flashx
+      timeout: 90
+      num_retries: 2
+      api_key: os.environ/ZAI_API_KEY
+    model_info:
+      mk_alias: mk-routine
+      mk_role: fallback-1
+      mk_provider: zai
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: 200000
+  - model_name: mk-routine-fb2
+    litellm_params:
+      model: dashscope/qwen3.6-flash
+      timeout: 90
+      num_retries: 2
+      api_key: os.environ/DASHSCOPE_API_KEY
+    model_info:
+      mk_alias: mk-routine
+      mk_role: fallback-2
+      mk_provider: dashscope
+      mk_premium: false
+      mk_pricing_verification: unverified
+      mk_priceable: false
+      mk_context_tokens: null
+  - model_name: mk-research
+    litellm_params:
+      model: dashscope/qwen-long-latest
+      timeout: 300
+      num_retries: 2
+      api_key: os.environ/DASHSCOPE_API_KEY
+    model_info:
+      mk_alias: mk-research
+      mk_role: primary
+      mk_provider: dashscope
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: 10000000
+  - model_name: mk-research-fb1
+    litellm_params:
+      model: dashscope/qwen3.7-max
+      timeout: 300
+      num_retries: 2
+      api_key: os.environ/DASHSCOPE_API_KEY
+    model_info:
+      mk_alias: mk-research
+      mk_role: fallback-1
+      mk_provider: dashscope
+      mk_premium: false
+      mk_pricing_verification: unverified
+      mk_priceable: false
+      mk_context_tokens: null
+  - model_name: mk-research-fb2
+    litellm_params:
+      model: minimax/MiniMax-M3
+      timeout: 300
+      num_retries: 2
+      api_key: os.environ/MINIMAX_API_KEY
+    model_info:
+      mk_alias: mk-research
+      mk_role: fallback-2
+      mk_provider: minimax
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: null
+  - model_name: mk-code
+    litellm_params:
+      model: moonshot/kimi-k2.7-code
+      timeout: 180
+      num_retries: 2
+      api_key: os.environ/MOONSHOT_API_KEY
+    model_info:
+      mk_alias: mk-code
+      mk_role: primary
+      mk_provider: moonshot
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: 262144
+  - model_name: mk-code-fb1
+    litellm_params:
+      model: moonshot/kimi-k2.6
+      timeout: 180
+      num_retries: 2
+      api_key: os.environ/MOONSHOT_API_KEY
+    model_info:
+      mk_alias: mk-code
+      mk_role: fallback-1
+      mk_provider: moonshot
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: 262144
+  - model_name: mk-code-fb2
+    litellm_params:
+      model: zai/glm-5.2
+      timeout: 180
+      num_retries: 2
+      api_key: os.environ/ZAI_API_KEY
+    model_info:
+      mk_alias: mk-code
+      mk_role: fallback-2
+      mk_provider: zai
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: 1000000
+  - model_name: mk-code-fallback
+    litellm_params:
+      model: zai/glm-5.2
+      timeout: 180
+      num_retries: 2
+      api_key: os.environ/ZAI_API_KEY
+    model_info:
+      mk_alias: mk-code-fallback
+      mk_role: primary
+      mk_provider: zai
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: 1000000
+  - model_name: mk-code-fallback-fb1
+    litellm_params:
+      model: zai/glm-4.7
+      timeout: 180
+      num_retries: 2
+      api_key: os.environ/ZAI_API_KEY
+    model_info:
+      mk_alias: mk-code-fallback
+      mk_role: fallback-1
+      mk_provider: zai
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: 200000
+  - model_name: mk-code-fallback-fb2
+    litellm_params:
+      model: deepseek/deepseek-v4-pro
+      timeout: 180
+      num_retries: 2
+      api_key: os.environ/DEEPSEEK_API_KEY
+    model_info:
+      mk_alias: mk-code-fallback
+      mk_role: fallback-2
+      mk_provider: deepseek
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: 1000000
+  - model_name: mk-reasoning
+    litellm_params:
+      model: zai/glm-5.2
+      timeout: 300
+      num_retries: 2
+      api_key: os.environ/ZAI_API_KEY
+    model_info:
+      mk_alias: mk-reasoning
+      mk_role: primary
+      mk_provider: zai
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: 1000000
+  - model_name: mk-reasoning-fb1
+    litellm_params:
+      model: deepseek/deepseek-v4-pro
+      timeout: 300
+      num_retries: 2
+      api_key: os.environ/DEEPSEEK_API_KEY
+    model_info:
+      mk_alias: mk-reasoning
+      mk_role: fallback-1
+      mk_provider: deepseek
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: 1000000
+  - model_name: mk-reasoning-fb2
+    litellm_params:
+      model: zai/glm-4.7
+      timeout: 300
+      num_retries: 2
+      api_key: os.environ/ZAI_API_KEY
+    model_info:
+      mk_alias: mk-reasoning
+      mk_role: fallback-2
+      mk_provider: zai
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: 200000
+  - model_name: mk-vision
+    litellm_params:
+      model: dashscope/qwen3-vl-plus
+      timeout: 120
+      num_retries: 2
+      api_key: os.environ/DASHSCOPE_API_KEY
+    model_info:
+      mk_alias: mk-vision
+      mk_role: primary
+      mk_provider: dashscope
+      mk_premium: false
+      mk_pricing_verification: unverified
+      mk_priceable: false
+      mk_context_tokens: null
+  - model_name: mk-vision-fb1
+    litellm_params:
+      model: dashscope/qwen3-vl-flash
+      timeout: 120
+      num_retries: 2
+      api_key: os.environ/DASHSCOPE_API_KEY
+    model_info:
+      mk_alias: mk-vision
+      mk_role: fallback-1
+      mk_provider: dashscope
+      mk_premium: false
+      mk_pricing_verification: unverified
+      mk_priceable: false
+      mk_context_tokens: null
+  - model_name: mk-voice
+    litellm_params:
+      model: minimax/speech-2.8-hd
+      timeout: 120
+      num_retries: 2
+      api_key: os.environ/MINIMAX_API_KEY
+    model_info:
+      mk_alias: mk-voice
+      mk_role: primary
+      mk_provider: minimax
+      mk_premium: false
+      mk_pricing_verification: unverified
+      mk_priceable: false
+      mk_context_tokens: null
+  - model_name: mk-voice-fb1
+    litellm_params:
+      model: minimax/speech-2.8-turbo
+      timeout: 120
+      num_retries: 2
+      api_key: os.environ/MINIMAX_API_KEY
+    model_info:
+      mk_alias: mk-voice
+      mk_role: fallback-1
+      mk_provider: minimax
+      mk_premium: false
+      mk_pricing_verification: unverified
+      mk_priceable: false
+      mk_context_tokens: null
+  - model_name: mk-local
+    litellm_params:
+      model: "ollama/qwen3:8b"
+      timeout: 600
+      num_retries: 2
+      api_base: os.environ/OLLAMA_BASE_URL
+    model_info:
+      mk_alias: mk-local
+      mk_role: primary
+      mk_provider: ollama
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: null
+  - model_name: mk-local-fb1
+    litellm_params:
+      model: "ollama/qwen3:14b"
+      timeout: 600
+      num_retries: 2
+      api_base: os.environ/OLLAMA_BASE_URL
+    model_info:
+      mk_alias: mk-local
+      mk_role: fallback-1
+      mk_provider: ollama
+      mk_premium: false
+      mk_pricing_verification: doc
+      mk_priceable: true
+      mk_context_tokens: null
+#
+# Retry, timeout and fallback behaviour. Keys verified against LiteLLM docs.
+litellm_settings:
+  num_retries: 2
+  request_timeout: 300
+  allowed_fails: 3
+  cooldown_time: 60
+  max_budget: 15
+  budget_duration: "30d"
+  fallbacks:
+    - mk-fast:
+        - mk-fast-fb1
+        - mk-fast-fb2
+    - mk-routine:
+        - mk-routine-fb1
+        - mk-routine-fb2
+    - mk-research:
+        - mk-research-fb1
+        - mk-research-fb2
+    - mk-code:
+        - mk-code-fb1
+        - mk-code-fb2
+    - mk-code-fallback:
+        - mk-code-fallback-fb1
+        - mk-code-fallback-fb2
+    - mk-reasoning:
+        - mk-reasoning-fb1
+        - mk-reasoning-fb2
+    - mk-vision:
+        - mk-vision-fb1
+    - mk-voice:
+        - mk-voice-fb1
+    - mk-local:
+        - mk-local-fb1
+#
+# Circuit breaker: 3 failures take a deployment out of rotation for
+# 60s, after which it is retried. max_fallbacks bounds the chain so a
+# provider-wide outage cannot fan one request out across every deployment.
+router_settings:
+  num_retries: 2
+  timeout: 300
+  allowed_fails: 3
+  cooldown_time: 60
+  max_fallbacks: 3
+  enable_pre_call_checks: true
+  fallbacks:
+    - mk-fast:
+        - mk-fast-fb1
+        - mk-fast-fb2
+    - mk-routine:
+        - mk-routine-fb1
+        - mk-routine-fb2
+    - mk-research:
+        - mk-research-fb1
+        - mk-research-fb2
+    - mk-code:
+        - mk-code-fb1
+        - mk-code-fb2
+    - mk-code-fallback:
+        - mk-code-fallback-fb1
+        - mk-code-fallback-fb2
+    - mk-reasoning:
+        - mk-reasoning-fb1
+        - mk-reasoning-fb2
+    - mk-vision:
+        - mk-vision-fb1
+    - mk-voice:
+        - mk-voice-fb1
+    - mk-local:
+        - mk-local-fb1
+#
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  disable_reset_budget: false
+  fail_closed_budget_enforcement: true
+#
+# NOT READ BY LiteLLM. LiteLLM provisions per-key budgets through /key/generate,
+# not config.yaml, so this block is the declarative source of truth an operator
+# or provisioning script applies. Values derive from contracts/budget.ts.
+# Derivation: MONTHLY_WARNING_USD (10) / 4 workers.
+# Proxy-level ceiling stays MONTHLY_HARD_STOP_USD (15).
+# Premium tiers enabled by default: false.
+mk_virtual_key_budgets:
+  - key_env_var_name: LITELLM_VKEY_TELEGRAM
+    max_budget: 2.5
+    budget_duration: "30d"
+    models:
+      - mk-fast
+      - mk-routine
+      - mk-research
+      - mk-reasoning
+      - mk-vision
+      - mk-voice
+  - key_env_var_name: LITELLM_VKEY_HERMES
+    max_budget: 2.5
+    budget_duration: "30d"
+    models:
+      - mk-routine
+      - mk-research
+      - mk-reasoning
+      - mk-code
+      - mk-code-fallback
+      - mk-local
+  - key_env_var_name: LITELLM_VKEY_OPENCODE
+    max_budget: 2.5
+    budget_duration: "30d"
+    models:
+      - mk-code
+      - mk-code-fallback
+      - mk-fast
+      - mk-local
+  - key_env_var_name: LITELLM_VKEY_N8N
+    max_budget: 2.5
+    budget_duration: "30d"
+    models:
+      - mk-fast
+      - mk-routine
