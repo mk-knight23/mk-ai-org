@@ -1,0 +1,246 @@
+{
+  "generated_by": "scripts/run-gates.ts",
+  "gateStatus": {
+    "gate-0": "INCOMPLETE",
+    "gate-1": "INCOMPLETE",
+    "gate-2": "INCOMPLETE",
+    "gate-3": "INCOMPLETE",
+    "gate-4": "INCOMPLETE",
+    "gate-5": "INCOMPLETE"
+  },
+  "results": {
+    "gate-0": [
+      {
+        "id": "contracts-tests",
+        "kind": "test-suite",
+        "target": "packages/contracts/**/*.test.ts",
+        "status": "pass",
+        "detail": "2 passed, 0 failed",
+        "tests": {
+          "pass": 2,
+          "fail": 0
+        }
+      },
+      {
+        "id": "env-example",
+        "kind": "file",
+        "target": ".env.example",
+        "status": "pass",
+        "detail": "present"
+      },
+      {
+        "id": "acceptance-matrix",
+        "kind": "file",
+        "target": "coordination/acceptance-matrix.md",
+        "status": "missing",
+        "detail": "absent"
+      },
+      {
+        "id": "contract-models",
+        "kind": "file",
+        "target": "packages/contracts/models.ts",
+        "status": "pass",
+        "detail": "present"
+      },
+      {
+        "id": "contract-task",
+        "kind": "file",
+        "target": "packages/contracts/task.ts",
+        "status": "pass",
+        "detail": "present"
+      }
+    ],
+    "gate-1": [
+      {
+        "id": "compose-file",
+        "kind": "file",
+        "target": "infra/docker-compose.yml",
+        "status": "missing",
+        "detail": "absent"
+      },
+      {
+        "id": "harden-script",
+        "kind": "file",
+        "target": "infra/harden-server.sh",
+        "status": "missing",
+        "detail": "absent"
+      },
+      {
+        "id": "server-provisioned",
+        "kind": "operator-evidence",
+        "target": "server-provisioned",
+        "status": "blocked",
+        "detail": "no evidence file coordination/evidence/server-provisioned.json"
+      },
+      {
+        "id": "containers-running",
+        "kind": "operator-evidence",
+        "target": "containers-running",
+        "status": "blocked",
+        "detail": "no evidence file coordination/evidence/containers-running.json"
+      }
+    ],
+    "gate-2": [
+      {
+        "id": "core-tests",
+        "kind": "test-suite",
+        "target": "packages/core/**/*.test.ts",
+        "status": "missing",
+        "detail": "zero tests discovered",
+        "tests": {
+          "pass": 0,
+          "fail": 0
+        }
+      },
+      {
+        "id": "gateway-tests",
+        "kind": "test-suite",
+        "target": "packages/gateway/**/*.test.ts",
+        "status": "missing",
+        "detail": "zero tests discovered",
+        "tests": {
+          "pass": 0,
+          "fail": 0
+        }
+      },
+      {
+        "id": "telegram-tests",
+        "kind": "test-suite",
+        "target": "packages/telegram/**/*.test.ts",
+        "status": "missing",
+        "detail": "zero tests discovered",
+        "tests": {
+          "pass": 0,
+          "fail": 0
+        }
+      },
+      {
+        "id": "reliability-tests",
+        "kind": "test-suite",
+        "target": "packages/reliability/**/*.test.ts",
+        "status": "missing",
+        "detail": "zero tests discovered",
+        "tests": {
+          "pass": 0,
+          "fail": 0
+        }
+      },
+      {
+        "id": "n8n-validator",
+        "kind": "test-suite",
+        "target": "automation/n8n/**/*.test.ts",
+        "status": "missing",
+        "detail": "zero tests discovered",
+        "tests": {
+          "pass": 0,
+          "fail": 0
+        }
+      },
+      {
+        "id": "service-health-live",
+        "kind": "operator-evidence",
+        "target": "service-health-live",
+        "status": "blocked",
+        "detail": "no evidence file coordination/evidence/service-health-live.json"
+      }
+    ],
+    "gate-3": [
+      {
+        "id": "redteam-tests",
+        "kind": "test-suite",
+        "target": "tests/**/*.test.ts",
+        "status": "missing",
+        "detail": "zero tests discovered",
+        "tests": {
+          "pass": 0,
+          "fail": 0
+        }
+      },
+      {
+        "id": "e2e-telegram-task",
+        "kind": "operator-evidence",
+        "target": "e2e-telegram-task",
+        "status": "blocked",
+        "detail": "no evidence file coordination/evidence/e2e-telegram-task.json"
+      },
+      {
+        "id": "e2e-provider-call",
+        "kind": "operator-evidence",
+        "target": "e2e-provider-call",
+        "status": "blocked",
+        "detail": "no evidence file coordination/evidence/e2e-provider-call.json"
+      },
+      {
+        "id": "e2e-approval",
+        "kind": "operator-evidence",
+        "target": "e2e-approval",
+        "status": "blocked",
+        "detail": "no evidence file coordination/evidence/e2e-approval.json"
+      }
+    ],
+    "gate-4": [
+      {
+        "id": "prohibited-scan",
+        "kind": "script",
+        "target": "scripts/scan-prohibited-providers.ts",
+        "status": "missing",
+        "detail": "scripts/scan-prohibited-providers.ts does not exist"
+      },
+      {
+        "id": "secrets-scan",
+        "kind": "script",
+        "target": "scripts/scan-secrets.ts",
+        "status": "pass",
+        "detail": "exit=0 secrets-scan: CLEAN (/Users/mkazi/AI Automation July/mk-ai-org)"
+      },
+      {
+        "id": "restart-recovery-live",
+        "kind": "operator-evidence",
+        "target": "restart-recovery-live",
+        "status": "blocked",
+        "detail": "no evidence file coordination/evidence/restart-recovery-live.json"
+      },
+      {
+        "id": "restore-tested-live",
+        "kind": "operator-evidence",
+        "target": "restore-tested-live",
+        "status": "blocked",
+        "detail": "no evidence file coordination/evidence/restore-tested-live.json"
+      },
+      {
+        "id": "rollback-tested-live",
+        "kind": "operator-evidence",
+        "target": "rollback-tested-live",
+        "status": "blocked",
+        "detail": "no evidence file coordination/evidence/rollback-tested-live.json"
+      }
+    ],
+    "gate-5": [
+      {
+        "id": "cost-inside-budget",
+        "kind": "operator-evidence",
+        "target": "cost-inside-budget",
+        "status": "blocked",
+        "detail": "no evidence file coordination/evidence/cost-inside-budget.json"
+      },
+      {
+        "id": "evidence-index",
+        "kind": "file",
+        "target": "coordination/evidence-index.md",
+        "status": "missing",
+        "detail": "absent"
+      },
+      {
+        "id": "zero-p0",
+        "kind": "operator-evidence",
+        "target": "zero-p0-open",
+        "status": "blocked",
+        "detail": "no evidence file coordination/evidence/zero-p0-open.json"
+      }
+    ]
+  },
+  "totals": {
+    "pass": 2,
+    "fail": 0
+  }
+}

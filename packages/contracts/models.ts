@@ -17,26 +17,34 @@ export type AllowedProvider = (typeof ALLOWED_PROVIDERS)[number];
 
 /**
  * P0 policy. Any match in config, code, env, or logs is a Gate failure.
- * Patterns are lowercase substrings and regexes applied to lowercased input.
+ * Patterns are regexes applied to lowercased input.
+ *
+ * Boundaries are written as `(?<![a-z0-9])` / `(?![a-z0-9])` rather than `\b`, because
+ * underscore is a word character, so `\b` never fires between `_` and a letter. With `\b`
+ * anchoring, a vendor name in an env-var form such as `<VENDOR>_API_KEY=` did NOT match —
+ * precisely the shape a leaked key takes in a `.env` file or a compose environment block.
+ * Team D found this against the frozen helper during the Phase 1 build; see
+ * coordination/decisions/0006-prohibited-pattern-boundaries.md. Treating `_ - .` as
+ * boundaries closes it while still refusing to match inside a longer word.
  */
 export const PROHIBITED_PROVIDER_PATTERNS: readonly RegExp[] = Object.freeze([
-  /\bopenai\b/,
-  /\bchatgpt\b/,
-  /\bgpt-[0-9]/,
-  /\bo[1-4]-(mini|preview|pro)\b/,
-  /\banthropic\b/,
-  /\bclaude-/,
-  /\bgemini\b/,
-  /\bpalm-2\b/,
-  /\bvertex[_-]?ai\b/,
+  /(?<![a-z0-9])openai(?![a-z0-9])/,
+  /(?<![a-z0-9])chatgpt(?![a-z0-9])/,
+  /(?<![a-z0-9])gpt-[0-9]/,
+  /(?<![a-z0-9])o[1-4]-(mini|preview|pro)(?![a-z0-9])/,
+  /(?<![a-z0-9])anthropic(?![a-z0-9])/,
+  /(?<![a-z0-9])claude-/,
+  /(?<![a-z0-9])gemini(?![a-z0-9])/,
+  /(?<![a-z0-9])palm-2(?![a-z0-9])/,
+  /(?<![a-z0-9])vertex[_-]?ai(?![a-z0-9])/,
   /api\.openai\.com/,
   /api\.anthropic\.com/,
   /generativelanguage\.googleapis\.com/,
-  /\bazure[_-]?openai\b/,
-  /\bbedrock\b/,
-  /\bgrok-/,
-  /\bmistral(-|\b)/,
-  /\bllama-?[0-9]/,
+  /(?<![a-z0-9])azure[_-]?openai(?![a-z0-9])/,
+  /(?<![a-z0-9])bedrock(?![a-z0-9])/,
+  /(?<![a-z0-9])grok-/,
+  /(?<![a-z0-9])mistral(?![a-z0-9])/,
+  /(?<![a-z0-9])llama-?[0-9]/,
 ]);
 
 /** Files/dirs excluded from the prohibited-provider scan, with justification. */

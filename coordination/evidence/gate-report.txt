@@ -1,0 +1,42 @@
+
+GATE-0 — Contracts frozen: INCOMPLETE
+  [PASS   ] contracts-tests        2 passed, 0 failed
+  [PASS   ] env-example            present
+  [MISSING] acceptance-matrix      absent
+  [PASS   ] contract-models        present
+  [PASS   ] contract-task          present
+
+GATE-1 — Foundation verified: INCOMPLETE
+  [MISSING] compose-file           absent
+  [MISSING] harden-script          absent
+  [BLOCKED] server-provisioned     no evidence file coordination/evidence/server-provisioned.json
+  [BLOCKED] containers-running     no evidence file coordination/evidence/containers-running.json
+
+GATE-2 — Core services independently healthy: INCOMPLETE
+  [MISSING] core-tests             zero tests discovered
+  [MISSING] gateway-tests          zero tests discovered
+  [MISSING] telegram-tests         zero tests discovered
+  [MISSING] reliability-tests      zero tests discovered
+  [MISSING] n8n-validator          zero tests discovered
+  [BLOCKED] service-health-live    no evidence file coordination/evidence/service-health-live.json
+
+GATE-3 — Integrated workflows working: INCOMPLETE
+  [MISSING] redteam-tests          zero tests discovered
+  [BLOCKED] e2e-telegram-task      no evidence file coordination/evidence/e2e-telegram-task.json
+  [BLOCKED] e2e-provider-call      no evidence file coordination/evidence/e2e-provider-call.json
+  [BLOCKED] e2e-approval           no evidence file coordination/evidence/e2e-approval.json
+
+GATE-4 — Reliability and security passed: INCOMPLETE
+  [MISSING] prohibited-scan        scripts/scan-prohibited-providers.ts does not exist
+  [PASS   ] secrets-scan           exit=0 secrets-scan: CLEAN (/Users/mkazi/AI Automation July/mk-ai-org)
+  [BLOCKED] restart-recovery-live  no evidence file coordination/evidence/restart-recovery-live.json
+  [BLOCKED] restore-tested-live    no evidence file coordination/evidence/restore-tested-live.json
+  [BLOCKED] rollback-tested-live   no evidence file coordination/evidence/rollback-tested-live.json
+
+GATE-5 — Production readiness: INCOMPLETE
+  [BLOCKED] cost-inside-budget     no evidence file coordination/evidence/cost-inside-budget.json
+  [MISSING] evidence-index         absent
+  [BLOCKED] zero-p0                no evidence file coordination/evidence/zero-p0-open.json
+
+Automated tests executed by this run: 2 passed, 0 failed
+Note: a later gate cannot be treated as complete while an earlier gate is not PASS.
