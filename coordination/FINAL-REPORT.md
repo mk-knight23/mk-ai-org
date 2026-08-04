@@ -8,7 +8,7 @@ Program Director: Agent 00 · Date: 2026-08-04 · Repository: `mk-ai-org`
 
 **PARTIALLY COMPLETE.**
 
-The Phase 1 *core software* is built and verified: **839 automated tests pass, 0 fail**, both
+The Phase 1 *core software* is built and verified: **842 automated tests pass, 0 fail**, both
 security gates are clean, and the independent red team found five real defects that are now fixed.
 
 **Nothing is deployed.** There is no server, no running container, no registered Telegram webhook,
@@ -229,6 +229,19 @@ This is the only P0 in the register whose failure mode is **silent**. Mitigation
 regressions as `docker.ufw_bypass` — but nothing is applied, because nothing is deployed. After the
 first deploy, verify port closure **from off the tailnet**: from a phone on mobile data, not from
 the host and not from inside the tailnet.
+
+### What the red team did NOT attack
+
+Named by Team J itself, because the boundary of a clean result is part of the result:
+
+- **The OpenClaw adapter, the Postgres adapter, the eval harness, and the backup/restore scripts
+  beyond syntax.** None were attacked.
+- **The database-level defence-in-depth result does not transfer to production.** The self-approval
+  CHECK and the audit-immutability grants were exercised only through the *SQLite translation* of
+  `schema.sql`. Against real Postgres they are unverified (B-09).
+- **J-02 must be re-attacked when the workers land.** Its severity came from a secret-disclosure goal
+  being assigned to a worker and a paid model alias. The router now refuses it, but when Teams G and H
+  exist, detection has to be re-tested at the *worker boundary*, not just the router.
 
 **Other residual gaps.** Static scanning proves the absence of *known* patterns only — a western
 provider reached via an unlisted hostname or a runtime-supplied base URL would still pass the gate.

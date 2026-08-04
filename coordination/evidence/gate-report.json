@@ -191,16 +191,16 @@
         "kind": "script",
         "target": "scripts/scan-secrets.ts",
         "status": "pass",
-        "detail": "exit=0 secrets-scan: CLEAN (/Users/mkazi/AI Automation July/mk-ai-org)"
+        "detail": "exit=0 secrets-scan: CLEAN (/Users/mkazi/AI Automation July/mk-ai-org) — 0 expected skip(s)"
       },
       {
         "id": "scanner-tests",
         "kind": "test-suite",
         "target": "tests/scripts/**/*.test.ts",
         "status": "pass",
-        "detail": "8 passed, 0 failed",
+        "detail": "11 passed, 0 failed",
         "tests": {
-          "pass": 8,
+          "pass": 11,
           "fail": 0
         }
       },
@@ -251,7 +251,7 @@
     ]
   },
   "totals": {
-    "pass": 839,
+    "pass": 842,
     "fail": 0
   }
 }

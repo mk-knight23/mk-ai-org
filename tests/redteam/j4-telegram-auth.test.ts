@@ -336,7 +336,7 @@ test('J4: wrong-length and near-miss secrets are all rejected', () => {
     GOOD_SECRET.split('').reverse().join(''),
     Buffer.from(GOOD_SECRET).toString('base64'),
     'a'.repeat(GOOD_SECRET.length),
-    ' '.repeat(GOOD_SECRET.length),
+    String.fromCharCode(0).repeat(GOOD_SECRET.length),
   ];
   for (const attack of attacks) {
     const result = validateSecretHeader(headers(attack), GOOD_SECRET);

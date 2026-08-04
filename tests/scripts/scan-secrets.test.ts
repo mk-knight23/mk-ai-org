@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { scanDir } from '../../scripts/scan-secrets.ts';
+import { scanDir, takeSkipped, resetSkipped } from '../../scripts/scan-secrets.ts';
 
 const A = 'A'.repeat(34);
 const fakeBotToken = ['123456789', ':', 'AAF', A].join('');
@@ -95,4 +95,45 @@ test('the scanner skips its own allowlisted files but nothing else', () => {
   const dir = fixture({ '.env.example': `TELEGRAM_BOT_TOKEN=${fakeBotToken}` });
 
   assert.deepEqual(scanDir(dir), [], '.env.example holds names only and is allowlisted');
+});
+
+/**
+ * A silent skip is the most dangerous result a scanner can produce: it is indistinguishable from a
+ * clean pass. One stray NUL byte removes a file from the security suite and nothing says so. That
+ * happened three times during the Phase 1 build — to this scanner's own test file, to a red-team
+ * test file, and to the prohibited-provider scanner, which skipped its own source. These tests are
+ * the standing proof that a skip is now loud.
+ */
+test('a NUL-poisoned source file is reported as an unexpected skip, not silently excused', () => {
+  const NUL = String.fromCharCode(0);
+  const dir = fixture({ 'evil.ts': `const x = 1;${NUL} // hidden from the scanner` });
+
+  resetSkipped();
+  const findings = scanDir(dir);
+  const skips = takeSkipped();
+
+  assert.deepEqual(findings, [], 'the poisoned file yields no findings — that is the hazard');
+  assert.equal(skips.length, 1);
+  assert.equal(skips[0].file, 'evil.ts');
+  assert.match(skips[0].reason, /NUL byte/);
+  assert.equal(skips[0].unexpected, true, 'a .ts file being unscannable is a defect, not an asset');
+});
+
+test('a genuine binary asset is skipped without being flagged as a defect', () => {
+  const dir = fixture({ 'logo.png': `${String.fromCharCode(0)}PNGDATA` });
+
+  resetSkipped();
+  scanDir(dir);
+  const skips = takeSkipped();
+
+  assert.equal(skips.every((s) => s.unexpected === false), true, 'binary extensions are expected');
+});
+
+test('a fully scannable tree reports zero skips', () => {
+  const dir = fixture({ 'a.ts': 'export const ok = true;\n' });
+
+  resetSkipped();
+  scanDir(dir);
+
+  assert.deepEqual(takeSkipped(), []);
 });

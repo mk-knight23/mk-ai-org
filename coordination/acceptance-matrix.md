@@ -70,8 +70,8 @@ claim. Reproduce with `node scripts/run-gates.ts`.
 | `packages/reliability` | 123 | pass |
 | `automation/n8n` | 36 | pass |
 | `tests/redteam` (independent) | 219 | pass |
-| `tests/scripts` (scanner self-tests) | 8 | pass |
-| **Total** | **839** | **0 failing** |
+| `tests/scripts` (scanner self-tests) | 11 | pass |
+| **Total** | **842** | **0 failing** |
 
 Security gates: prohibited-provider scan PASS (155 files, 6 excluded by policy, 0 skipped, exit 0);
 secrets scan CLEAN (exit 0). Both scanners have tests proving they catch planted violations.
@@ -99,9 +99,14 @@ Listed because a build that reports no defects either did not look or is not tel
 | B-12 | the OpenClaw image defaults its gateway to port 18789 while the contract says 8787 | Team B | recorded as a blocker; needs a config key set before first deploy |
 | B-13 | infrastructure ~$10–11/mo against a $15 model hard stop puts the worst case at ~$26/mo, outside the stated $10–20 | Team B | surfaced as an operator decision (D-0007); `BUDGET` left unchanged |
 
-The pattern worth keeping: the majority of real defects were **the gate failing to police itself**.
-Two scanners skipped their own source, one pattern set was blind to its most important input shape,
-and a decision record documenting the fix tripped the gate it described.
+| B-16 | The secrets scanner **silently skipped** any file containing a NUL byte, so an unscanned file was indistinguishable from a clean one. Team J had stated it verified no red-team file contained one; one did | Integration review, after the red team signed off | fixed at the root — skips are reported individually, a skipped *source* file now fails the run, and three regression tests prove the detection fires |
+
+The pattern worth keeping: the majority of real defects were **the gate failing to police itself**,
+four times in one build. Two scanners skipped their own source, a third skip went unnoticed inside
+the red-team suite, one pattern set was blind to its most important input shape, and a decision
+record documenting the fix tripped the gate it described. Test the detector against its adversary,
+not only against the code it guards — and make a skip louder than a pass, because a silent skip is
+the one outcome that looks exactly like success.
 
 ## Rejection rules the QA Director applies
 

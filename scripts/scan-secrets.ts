@@ -62,6 +62,48 @@ function shouldSkipDir(rel: string): boolean {
   return false;
 }
 
+/**
+ * Extensions we expect to be scannable source. A file with one of these that cannot be scanned
+ * is a defect, not a binary asset.
+ */
+const SOURCE_EXT = new Set([
+  '.ts', '.js', '.mjs', '.cjs', '.json', '.yaml', '.yml', '.md', '.sql', '.sh',
+]);
+
+export interface SkippedFile {
+  readonly file: string;
+  readonly reason: string;
+  /** true when the file looks like source, which makes the skip a defect rather than expected. */
+  readonly unexpected: boolean;
+}
+
+/**
+ * Files that could not be scanned. A silent skip is indistinguishable from a clean pass, which
+ * makes it the most dangerous result a scanner can produce: one stray NUL byte in a source file
+ * removes that file from the security suite and nothing says so. That happened three times during
+ * the Phase 1 build — to this scanner's own test file, to a red-team test file, and to Team D's
+ * scanner, which skipped itself. Skips are now reported out loud, and a skipped SOURCE file fails
+ * the run rather than passing quietly.
+ */
+const skipped: SkippedFile[] = [];
+
+export function takeSkipped(): readonly SkippedFile[] {
+  return [...skipped];
+}
+
+export function resetSkipped(): void {
+  skipped.length = 0;
+}
+
+function recordSkip(relPath: string, absPath: string, reason: string): Finding[] {
+  skipped.push({
+    file: relPath,
+    reason,
+    unexpected: SOURCE_EXT.has(extname(absPath).toLowerCase()),
+  });
+  return [];
+}
+
 export function scanFile(absPath: string, relPath: string): Finding[] {
   if (ALLOWLIST_FILES.has(relPath)) return [];
   if (BINARY_EXT.has(extname(absPath).toLowerCase())) return [];
@@ -69,10 +111,12 @@ export function scanFile(absPath: string, relPath: string): Finding[] {
   let text: string;
   try {
     text = readFileSync(absPath, 'utf8');
-  } catch {
-    return [];
+  } catch (err: unknown) {
+    return recordSkip(relPath, absPath, `unreadable: ${err instanceof Error ? err.message : String(err)}`);
   }
-  if (text.includes('\u0000')) return []; // binary content
+  if (text.includes(String.fromCharCode(0))) {
+    return recordSkip(relPath, absPath, 'contains a NUL byte, treated as binary');
+  }
 
   const findings: Finding[] = [];
   const lines = text.split('\n');
@@ -108,10 +152,22 @@ export function scanDir(root: string): Finding[] {
 const isCli = process.argv[1] !== undefined && resolve(process.argv[1]) === THIS_FILE;
 if (isCli) {
   const target = process.argv[2] !== undefined ? resolve(process.argv[2]) : REPO_ROOT;
+  resetSkipped();
   const findings = scanDir(target);
-  if (findings.length === 0) {
-    console.log(`secrets-scan: CLEAN (${target})`);
+  const skips = takeSkipped();
+
+  for (const sk of skips) {
+    console.error(`SKIPPED ${sk.file}: ${sk.reason}${sk.unexpected ? ' — THIS IS A SOURCE FILE AND IS NOW UNSCANNED' : ''}`);
+  }
+  const unexpected = skips.filter((sk) => sk.unexpected);
+
+  if (findings.length === 0 && unexpected.length === 0) {
+    console.log(`secrets-scan: CLEAN (${target}) — ${skips.length} expected skip(s)`);
     process.exit(0);
+  }
+  if (findings.length === 0) {
+    console.error(`secrets-scan: ${unexpected.length} source file(s) could not be scanned — FAIL`);
+    process.exit(1);
   }
   for (const f of findings) {
     console.error(`${f.file}:${f.line}: ${f.rule} (${f.shape})`);
