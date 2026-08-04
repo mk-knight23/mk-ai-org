@@ -55,6 +55,28 @@ temp data; no encrypted artifact was uploaded and no real restore was performed.
 requiring explicit approval. No DNS record was created or modified — per policy, DNS writes are
 never performed autonomously.
 
+## B-10 — The frozen SqlClient contract cannot reach Postgres (caps every data claim to SQLite)
+Found by Team C while building the production adapter, and reported rather than worked around.
+`SqlClient` was frozen with a **synchronous** signature because `node:sqlite` is synchronous.
+`node-postgres` has no synchronous API and cannot have one without blocking the event loop, so the
+Postgres adapter cannot implement the frozen interface. `AsyncSqlClient` has been added as the
+production surface (additive, nothing broken), but **the service layer was not ported**, because
+converting every method in `packages/core/` and `packages/reliability/` plus their whole test
+suites would replace a well-tested SQLite path with an unverifiable async one while no Postgres
+instance exists to test against.
+Consequence: **the Phase 1 core runs on SQLite only.** Its guarantees are real but SQLite-scoped.
+Moving to Postgres is a port, not a config change. Full reasoning and the rejected alternative are
+in `coordination/decisions/0005-sqlclient-sync-async-split.md`.
+**Operator action:** treat the async port as the first engineering task of Phase 2, executed
+against a live Postgres with the existing test suites as the safety net.
+
+## B-11 — pgvector provisioned but unused (caps memory to non-semantic retrieval)
+`infra/docker-compose.yml` provisions `pgvector/pgvector:0.8.6-pg17` (digest verified against
+Docker Hub), but the schema originally created only `pgcrypto` and `memory_records` had no
+embedding column, so semantic retrieval was impossible. Being closed at the schema level; even
+once closed, **no embedding has ever been generated and no vector query has ever run**, because no
+embedding provider is reachable without provider credentials (B-03).
+
 ## B-09 — Postgres never executed (caps Gate 2 data claims)
 `psql` is absent and no Postgres server was reachable. The production DDL, row-level-security
 policies and audit-immutability grants in `packages/core/sql/` have **never been executed**. All

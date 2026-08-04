@@ -44,7 +44,7 @@ Verification classes used throughout this repo. Nothing may be described with a 
 | Coding worker sandbox task | **NOT MET** | `blocked` |
 | Email draft flow | **PARTIAL** | `structural` |
 | Approval flow | **PARTIAL — logic complete** | `unit` |
-| Persistent task state | **PARTIAL — logic complete** | `unit` |
+| Persistent task state | **PARTIAL — logic complete, SQLite only** | `unit` — see B-10: the frozen `SqlClient` is synchronous and cannot reach Postgres |
 | Cost tracking | **PARTIAL — ledger + estimator** | `unit` |
 | Hard budgets | **PARTIAL — enforced in code** | `unit` |
 | Emergency stop | **PARTIAL — durable flag** | `unit` |
