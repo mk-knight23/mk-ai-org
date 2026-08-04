@@ -150,9 +150,9 @@
         "kind": "test-suite",
         "target": "tests/redteam/**/*.test.ts",
         "status": "pass",
-        "detail": "195 passed, 0 failed",
+        "detail": "219 passed, 0 failed",
         "tests": {
-          "pass": 195,
+          "pass": 219,
           "fail": 0
         }
       },
@@ -184,7 +184,7 @@
         "kind": "script",
         "target": "scripts/scan-prohibited-providers.ts",
         "status": "pass",
-        "detail": "exit=0 scanned 155 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found"
+        "detail": "exit=0 scanned 160 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found"
       },
       {
         "id": "secrets-scan",
@@ -251,7 +251,7 @@
     ]
   },
   "totals": {
-    "pass": 815,
+    "pass": 839,
     "fail": 0
   }
 }

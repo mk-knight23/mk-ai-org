@@ -55,6 +55,27 @@ temp data; no encrypted artifact was uploaded and no real restore was performed.
 requiring explicit approval. No DNS record was created or modified — per policy, DNS writes are
 never performed autonomously.
 
+## B-14 — UFW gives false assurance against published Docker ports (P0 security)
+Found by Team B. Docker's DNAT rules are evaluated **before** UFW's filter rules, so
+`ufw default deny incoming` does **not** block a published container port. Coolify's installer
+publishes 8000, 6001 and 6002 — all admin surfaces, including a web terminal. An operator who
+installs Coolify while trusting UFW has published their admin dashboard to the internet and will see
+nothing wrong in `ufw status`. Mitigation via the `DOCKER-USER` chain is documented in
+`infra/coolify.md` §5 with an off-tailnet verification step, `harden-server.sh` warns about it, and
+`preflight-check.sh` detects regressions as `docker.ufw_bypass`.
+**Operator action:** after the first deploy, verify port closure **from off the tailnet** — from a
+phone on mobile data, not from the host and not from inside the tailnet. Do not accept
+`ufw status` as evidence.
+
+## B-15 — The task-service container entrypoint does not exist
+`infra/docker/task-service.Dockerfile` runs `packages/gateway/server.ts`, which **does not exist** —
+verified. Team B marked it `UNVERIFIED ENTRYPOINT TARGET` in a comment rather than inventing a path,
+which is correct, but the consequence stands: the container will exit non-zero on first start. No
+team owns an HTTP entry point for the task service, because Phase 1's service boundaries are
+in-process function calls (see `coordination/interface-contracts/service-contracts.md`).
+**Operator action:** this is a Phase 2 deliverable, not a config fix — the HTTP surface has to be
+written. Until it exists, the `task-service` service in the compose file cannot start.
+
 ## B-12 — OpenClaw gateway port mismatch (would break the deployed stack silently)
 Found by Team B while writing the compose file. The frozen `SERVICE_PORTS` contract says the
 OpenClaw gateway listens on **8787**, but the image's default gateway port is **18789**, and it is

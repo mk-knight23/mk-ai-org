@@ -56,6 +56,53 @@ Verification classes used throughout this repo. Nothing may be described with a 
 | Monthly cost ≈ $10–20 | **NOT MET** | `blocked` — nothing is running, nothing is billed |
 | Every claim has evidence | **MET for claims made** | this matrix + `coordination/evidence-index.md` |
 
+## Measured evidence, 2026-08-04
+
+Every number below was produced by running the suite in this environment, not by copying a team's
+claim. Reproduce with `node scripts/run-gates.ts`.
+
+| Suite | Tests | Result |
+|---|---|---|
+| `packages/contracts` | 9 | pass |
+| `packages/core` | 122 | pass |
+| `packages/gateway` | 84 | pass |
+| `packages/telegram` | 238 | pass |
+| `packages/reliability` | 123 | pass |
+| `automation/n8n` | 36 | pass |
+| `tests/redteam` (independent) | 219 | pass |
+| `tests/scripts` (scanner self-tests) | 8 | pass |
+| **Total** | **839** | **0 failing** |
+
+Security gates: prohibited-provider scan PASS (155 files, 6 excluded by policy, 0 skipped, exit 0);
+secrets scan CLEAN (exit 0). Both scanners have tests proving they catch planted violations.
+
+Gate status: **Gate 0 PASS. Gates 1–5 BLOCKED**, every block being a missing operator-evidence
+file for something that requires infrastructure which does not exist.
+
+## Defects found during the build, and what happened to them
+
+Listed because a build that reports no defects either did not look or is not telling.
+
+| ID | Defect | Found by | Status |
+|---|---|---|---|
+| J-01 | `redactSecrets` leaked `NAME: value` env secrets and passwords embedded in database URLs | Team J | fixed, verified independently |
+| J-02 | `detectSecretRequest` evaded by six phrasings; undetected requests were assigned a worker and a paid model alias | Team J | fixed, verified independently |
+| J-03 | `containsPathTraversal` missed percent-encoded and double-encoded traversals | Team J | fixed, verified independently |
+| J-04 | override-claim detection missed expanded contractions and curly apostrophes | Team J | fixed |
+| J-05 | the payload-swap defence was dead code on the only wired path — an approval for one payload was accepted for another at the Telegram layer | Team J | fixed, fails closed when the hash is unavailable |
+| F-3 | `findProhibitedMatches` was blind to `<VENDOR>_API_KEY=` because `\b` never fires after `_` — the P0 gate would have passed a repo containing a western key | Team D | fixed in the frozen contract (D-0006) |
+| F-1 | the program board quoted a harness env-var name containing a vendor token, tripping the P0 gate | Team D | fixed by rewording, not by excluding |
+| F-2 | a literal NUL byte made the scanner treat its own test file as binary and skip it — an unscanned file inside the security suite | Team D | fixed, NUL now composed at runtime |
+| — | Team D's own scanner initially skipped **itself** for the same NUL reason: a gate excusing its own source | Team D | fixed |
+| B-10 | the frozen `SqlClient` is synchronous and cannot be implemented against Postgres | Team C | `AsyncSqlClient` added; the port is deliberately **not** done, so the core is SQLite-only (D-0005) |
+| B-11 | pgvector was provisioned but the schema created no vector extension and no embedding column | Integration review | closed; `searchSimilar` throws rather than silently falling back |
+| B-12 | the OpenClaw image defaults its gateway to port 18789 while the contract says 8787 | Team B | recorded as a blocker; needs a config key set before first deploy |
+| B-13 | infrastructure ~$10–11/mo against a $15 model hard stop puts the worst case at ~$26/mo, outside the stated $10–20 | Team B | surfaced as an operator decision (D-0007); `BUDGET` left unchanged |
+
+The pattern worth keeping: the majority of real defects were **the gate failing to police itself**.
+Two scanners skipped their own source, one pattern set was blind to its most important input shape,
+and a decision record documenting the fix tripped the gate it described.
+
 ## Rejection rules the QA Director applies
 
 1. "The container starts" is not a passing service check.

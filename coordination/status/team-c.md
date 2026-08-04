@@ -44,33 +44,34 @@ cd "/Users/mkazi/AI Automation July/mk-ai-org" && node --test "packages/core/**/
 ### VERBATIM final test output (tail)
 
 ```
-✔ createTask persists the task in state received with zero spend (99.837083ms)
-✔ createTask is idempotent: the same idempotency key returns the same task and one row (7.519292ms)
-✔ createTask writes the task.received event and its audit row together (4.259583ms)
-✔ an illegal transition is rejected and names both states (87.953666ms)
-✔ a legal transition updates state and appends event plus audit in one unit (7.725333ms)
-✔ transition on an unknown task id throws TaskNotFoundError (6.384208ms)
-✔ two concurrent transitions from the same observed state: exactly one succeeds (7.495708ms)
-✔ the losing concurrent transition leaves no event or audit row behind (5.966792ms)
-✔ entering running consumes exactly one iteration (5.224ms)
-✔ entering running past the iteration cap quarantines the task with an audit reason (7.383583ms)
-✔ the iteration cap is the stricter of the task cap and BUDGET.MAX_AGENT_ITERATIONS (0.239458ms)
-✔ recordCost appends to the ledger and increments spent_usd atomically (6.695959ms)
-✔ recordCost emits a cost.recorded event without leaking token counts as secrets (3.487333ms)
-✔ recordCost against an unknown task throws and writes no ledger row (3.91725ms)
-✔ a failure transition records the reason in tasks.failure (4.014041ms)
-✔ terminal states accept no further transitions (4.243625ms)
-ℹ tests 114
+✔ foreign keys are enforced by default (0.427125ms)
+✔ createTask persists the task in state received with zero spend (43.901792ms)
+✔ createTask is idempotent: the same idempotency key returns the same task and one row (10.78225ms)
+✔ createTask writes the task.received event and its audit row together (3.649208ms)
+✔ an illegal transition is rejected and names both states (4.960042ms)
+✔ a legal transition updates state and appends event plus audit in one unit (4.978625ms)
+✔ transition on an unknown task id throws TaskNotFoundError (3.582125ms)
+✔ two concurrent transitions from the same observed state: exactly one succeeds (5.960292ms)
+✔ the losing concurrent transition leaves no event or audit row behind (4.881708ms)
+✔ entering running consumes exactly one iteration (4.98425ms)
+✔ entering running past the iteration cap quarantines the task with an audit reason (7.126ms)
+✔ the iteration cap is the stricter of the task cap and BUDGET.MAX_AGENT_ITERATIONS (0.150542ms)
+✔ recordCost appends to the ledger and increments spent_usd atomically (4.722083ms)
+✔ recordCost emits a cost.recorded event without leaking token counts as secrets (3.596875ms)
+✔ recordCost against an unknown task throws and writes no ledger row (2.629958ms)
+✔ a failure transition records the reason in tasks.failure (2.880625ms)
+✔ terminal states accept no further transitions (3.85375ms)
+ℹ tests 122
 ℹ suites 0
-ℹ pass 114
+ℹ pass 122
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 735.763458
+ℹ duration_ms 376.297542
 ```
 
-**114 tests, 114 pass, 0 fail, 0 skipped, 0 todo.** Full transcript of all 114 lines is reproducible with the command above.
+**122 tests, 122 pass, 0 fail, 0 skipped, 0 todo.** Full transcript of all 130 lines is reproducible with the command above. Block regenerated from a fresh run after the pgvector work; timings are from that run, not hand-edited.
 
 ### C5 mandatory reliability items — all present and passing
 | Required item | Test |
