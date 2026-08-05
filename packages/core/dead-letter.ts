@@ -6,7 +6,7 @@
  * quarantined here so the reliability engineer can replay or discard deliberately.
  */
 
-import type { SqlClient } from '../contracts/sql.ts';
+import type { AsyncSqlClient } from '../contracts/sql.ts';
 import type { EventEnvelope } from '../contracts/events.ts';
 import type { Clock, IdSource } from './clock.ts';
 import { systemClock, uuidSource } from './clock.ts';
@@ -47,22 +47,22 @@ export interface QuarantineInput {
 }
 
 export class DeadLetterQueue {
-  #client: SqlClient;
+  #client: AsyncSqlClient;
   #clock: Clock;
   #ids: IdSource;
 
-  constructor(deps: { client: SqlClient; clock?: Clock; ids?: IdSource }) {
+  constructor(deps: { client: AsyncSqlClient; clock?: Clock; ids?: IdSource }) {
     this.#client = deps.client;
     this.#clock = deps.clock ?? systemClock;
     this.#ids = deps.ids ?? uuidSource;
   }
 
-  quarantine(input: QuarantineInput): DeadLetterRecord {
+  async quarantine(input: QuarantineInput): Promise<DeadLetterRecord> {
     if (input.attempts < 1) {
       throw new RangeError(`attempts must be at least 1, received ${String(input.attempts)}`);
     }
     const id = this.#ids.next();
-    this.#client.run(
+    await this.#client.run(
       `INSERT INTO dead_letters (id, event_id, event_type, task_id, payload, failure_reason,
          attempts, quarantined_at, resolved_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
@@ -77,33 +77,32 @@ export class DeadLetterQueue {
         this.#clock.now(),
       ],
     );
-    const stored = this.get(id);
+    const stored = await this.get(id);
     if (stored === undefined) throw new Error(`dead letter ${id} vanished after insert`);
     return stored;
   }
 
-  get(id: string): DeadLetterRecord | undefined {
-    const row = this.#client.get<Record<string, unknown>>(
+  async get(id: string): Promise<DeadLetterRecord | undefined> {
+    const row = await this.#client.get<Record<string, unknown>>(
       `SELECT ${COLUMNS} FROM dead_letters WHERE id = ?`,
       [id],
     );
     return row === undefined ? undefined : rowToDeadLetter(row);
   }
 
-  listUnresolved(): DeadLetterRecord[] {
-    return this.#client
-      .all<Record<string, unknown>>(
-        `SELECT ${COLUMNS} FROM dead_letters WHERE resolved_at IS NULL ORDER BY quarantined_at, id`,
-      )
-      .map(rowToDeadLetter);
+  async listUnresolved(): Promise<DeadLetterRecord[]> {
+    const rows = await this.#client.all<Record<string, unknown>>(
+      `SELECT ${COLUMNS} FROM dead_letters WHERE resolved_at IS NULL ORDER BY quarantined_at, id`,
+    );
+    return rows.map(rowToDeadLetter);
   }
 
   /** Marks a quarantined event as deliberately handled. The evidence row remains. */
-  resolve(id: string): DeadLetterRecord | undefined {
-    this.#client.run('UPDATE dead_letters SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL', [
-      this.#clock.now(),
-      id,
-    ]);
+  async resolve(id: string): Promise<DeadLetterRecord | undefined> {
+    await this.#client.run(
+      'UPDATE dead_letters SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL',
+      [this.#clock.now(), id],
+    );
     return this.get(id);
   }
 }

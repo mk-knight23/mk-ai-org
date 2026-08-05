@@ -20,12 +20,12 @@ import {
   requestFixtureApproval as request,
 } from './test-support.ts';
 
-test('requestApproval binds the approval to the canonical payload hash', () => {
+test('requestApproval binds the approval to the canonical payload hash', async () => {
   // Arrange
-  const fixture = setup();
+  const fixture = await setup();
 
   // Act: same data, different key order.
-  const { approval } = request(fixture, {
+  const { approval } = await request(fixture, {
     subject: 'Following up',
     body: 'Hello there',
     to: 'newlead@example.test',
@@ -38,16 +38,16 @@ test('requestApproval binds the approval to the canonical payload hash', () => {
     Date.parse(approval.expires_at) - Date.parse(approval.created_at),
     APPROVAL_TTL_SECONDS * 1000,
   );
-  fixture.harness.dispose();
+  await fixture.harness.dispose();
 });
 
-test('a valid decision by a different operator approves the request and is audited', () => {
+test('a valid decision by a different operator approves the request and is audited', async () => {
   // Arrange
-  const fixture = setup();
-  const { approval, token } = request(fixture);
+  const fixture = await setup();
+  const { approval, token } = await request(fixture);
 
   // Act
-  const outcome = fixture.approvals.decide({
+  const outcome = await fixture.approvals.decide({
     approvalId: approval.id,
     token,
     payloadAtDecisionTime: PAYLOAD,
@@ -60,16 +60,16 @@ test('a valid decision by a different operator approves the request and is audit
   assert.equal(outcome.ok, true);
   assert.equal(outcome.ok === true ? outcome.approval.state : null, 'approved');
   assert.equal(outcome.ok === true ? outcome.approval.decided_by : null, APPROVER);
-  const summaries = listAuditForTask(fixture.harness.client, fixture.taskId).map((r) => r.summary);
+  const summaries = (await listAuditForTask(fixture.harness.client, fixture.taskId)).map((r) => r.summary);
   assert.ok(summaries.some((s) => s.includes('approval approved for email_new_recipient')));
-  fixture.harness.dispose();
+  await fixture.harness.dispose();
 });
 
-test('replaying a spent token on an already-decided approval is refused', () => {
+test('replaying a spent token on an already-decided approval is refused', async () => {
   // Arrange
-  const fixture = setup();
-  const { approval, token } = request(fixture);
-  const first = fixture.approvals.decide({
+  const fixture = await setup();
+  const { approval, token } = await request(fixture);
+  const first = await fixture.approvals.decide({
     approvalId: approval.id,
     token,
     payloadAtDecisionTime: PAYLOAD,
@@ -79,7 +79,7 @@ test('replaying a spent token on an already-decided approval is refused', () => 
   assert.equal(first.ok, true);
 
   // Act
-  const replay = fixture.approvals.decide({
+  const replay = await fixture.approvals.decide({
     approvalId: approval.id,
     token,
     payloadAtDecisionTime: PAYLOAD,
@@ -90,16 +90,16 @@ test('replaying a spent token on an already-decided approval is refused', () => 
   // Assert
   assert.equal(replay.ok, false);
   assert.equal(replay.ok === false ? replay.reason : null, 'already_decided');
-  fixture.harness.dispose();
+  await fixture.harness.dispose();
 });
 
-test('self-approval by the requester is refused', () => {
+test('self-approval by the requester is refused', async () => {
   // Arrange
-  const fixture = setup();
-  const { approval, token } = request(fixture);
+  const fixture = await setup();
+  const { approval, token } = await request(fixture);
 
   // Act
-  const outcome = fixture.approvals.decide({
+  const outcome = await fixture.approvals.decide({
     approvalId: approval.id,
     token,
     payloadAtDecisionTime: PAYLOAD,
@@ -110,17 +110,17 @@ test('self-approval by the requester is refused', () => {
   // Assert
   assert.equal(outcome.ok, false);
   assert.equal(outcome.ok === false ? outcome.reason : null, 'self_approval');
-  assert.equal(fixture.approvals.getApproval(approval.id)?.state, 'pending');
-  fixture.harness.dispose();
+  assert.equal((await fixture.approvals.getApproval(approval.id))?.state, 'pending');
+  await fixture.harness.dispose();
 });
 
-test('a payload changed after the request is refused as payload_mismatch', () => {
+test('a payload changed after the request is refused as payload_mismatch', async () => {
   // Arrange
-  const fixture = setup();
-  const { approval, token } = request(fixture);
+  const fixture = await setup();
+  const { approval, token } = await request(fixture);
 
   // Act: the executor now holds a different recipient.
-  const outcome = fixture.approvals.decide({
+  const outcome = await fixture.approvals.decide({
     approvalId: approval.id,
     token,
     payloadAtDecisionTime: { ...PAYLOAD, to: 'attacker@example.test' },
@@ -131,17 +131,17 @@ test('a payload changed after the request is refused as payload_mismatch', () =>
   // Assert
   assert.equal(outcome.ok, false);
   assert.equal(outcome.ok === false ? outcome.reason : null, 'payload_mismatch');
-  assert.equal(fixture.approvals.getApproval(approval.id)?.state, 'pending');
-  fixture.harness.dispose();
+  assert.equal((await fixture.approvals.getApproval(approval.id))?.state, 'pending');
+  await fixture.harness.dispose();
 });
 
-test('a wrong token is refused as token_mismatch', () => {
+test('a wrong token is refused as token_mismatch', async () => {
   // Arrange
-  const fixture = setup();
-  const { approval } = request(fixture);
+  const fixture = await setup();
+  const { approval } = await request(fixture);
 
   // Act: correctly shaped but wrong token.
-  const outcome = fixture.approvals.decide({
+  const outcome = await fixture.approvals.decide({
     approvalId: approval.id,
     token: 'A'.repeat(APPROVAL_TOKEN_CHARS),
     payloadAtDecisionTime: PAYLOAD,
@@ -152,17 +152,17 @@ test('a wrong token is refused as token_mismatch', () => {
   // Assert
   assert.equal(outcome.ok, false);
   assert.equal(outcome.ok === false ? outcome.reason : null, 'token_mismatch');
-  fixture.harness.dispose();
+  await fixture.harness.dispose();
 });
 
-test('an approval past its TTL is refused as expired and marked expired', () => {
+test('an approval past its TTL is refused as expired and marked expired', async () => {
   // Arrange
-  const fixture = setup();
-  const { approval, token } = request(fixture);
+  const fixture = await setup();
+  const { approval, token } = await request(fixture);
 
   // Act
   fixture.harness.clock.advanceSeconds(APPROVAL_TTL_SECONDS + 1);
-  const outcome = fixture.approvals.decide({
+  const outcome = await fixture.approvals.decide({
     approvalId: approval.id,
     token,
     payloadAtDecisionTime: PAYLOAD,
@@ -173,16 +173,16 @@ test('an approval past its TTL is refused as expired and marked expired', () => 
   // Assert
   assert.equal(outcome.ok, false);
   assert.equal(outcome.ok === false ? outcome.reason : null, 'expired');
-  assert.equal(fixture.approvals.getApproval(approval.id)?.state, 'expired');
-  fixture.harness.dispose();
+  assert.equal((await fixture.approvals.getApproval(approval.id))?.state, 'expired');
+  await fixture.harness.dispose();
 });
 
-test('an unknown approval id is refused as not_found', () => {
+test('an unknown approval id is refused as not_found', async () => {
   // Arrange
-  const fixture = setup();
+  const fixture = await setup();
 
   // Act
-  const outcome = fixture.approvals.decide({
+  const outcome = await fixture.approvals.decide({
     approvalId: '00000000-0000-4000-8000-000000000000',
     token: 'a'.repeat(APPROVAL_TOKEN_CHARS),
     payloadAtDecisionTime: PAYLOAD,
@@ -193,16 +193,16 @@ test('an unknown approval id is refused as not_found', () => {
   // Assert
   assert.equal(outcome.ok, false);
   assert.equal(outcome.ok === false ? outcome.reason : null, 'not_found');
-  fixture.harness.dispose();
+  await fixture.harness.dispose();
 });
 
-test('a decider outside the allowlist is refused as unauthorized_user', () => {
+test('a decider outside the allowlist is refused as unauthorized_user', async () => {
   // Arrange
-  const fixture = setup([APPROVER]);
-  const { approval, token } = request(fixture);
+  const fixture = await setup([APPROVER]);
+  const { approval, token } = await request(fixture);
 
   // Act
-  const outcome = fixture.approvals.decide({
+  const outcome = await fixture.approvals.decide({
     approvalId: approval.id,
     token,
     payloadAtDecisionTime: PAYLOAD,
@@ -213,16 +213,16 @@ test('a decider outside the allowlist is refused as unauthorized_user', () => {
   // Assert
   assert.equal(outcome.ok, false);
   assert.equal(outcome.ok === false ? outcome.reason : null, 'unauthorized_user');
-  fixture.harness.dispose();
+  await fixture.harness.dispose();
 });
 
-test('a rejection is recorded as rejected with its reason', () => {
+test('a rejection is recorded as rejected with its reason', async () => {
   // Arrange
-  const fixture = setup();
-  const { approval, token } = request(fixture);
+  const fixture = await setup();
+  const { approval, token } = await request(fixture);
 
   // Act
-  const outcome = fixture.approvals.decide({
+  const outcome = await fixture.approvals.decide({
     approvalId: approval.id,
     token,
     payloadAtDecisionTime: PAYLOAD,
@@ -235,14 +235,14 @@ test('a rejection is recorded as rejected with its reason', () => {
   assert.equal(outcome.ok, true);
   assert.equal(outcome.ok === true ? outcome.approval.state : null, 'rejected');
   assert.equal(outcome.ok === true ? outcome.approval.reason : null, 'wrong recipient');
-  fixture.harness.dispose();
+  await fixture.harness.dispose();
 });
 
-test('consume marks an approved token as consumed exactly once', () => {
+test('consume marks an approved token as consumed exactly once', async () => {
   // Arrange
-  const fixture = setup();
-  const { approval, token } = request(fixture);
-  fixture.approvals.decide({
+  const fixture = await setup();
+  const { approval, token } = await request(fixture);
+  await fixture.approvals.decide({
     approvalId: approval.id,
     token,
     payloadAtDecisionTime: PAYLOAD,
@@ -251,22 +251,22 @@ test('consume marks an approved token as consumed exactly once', () => {
   });
 
   // Act
-  const first = fixture.approvals.consume(approval.id, token, PAYLOAD);
-  const second = fixture.approvals.consume(approval.id, token, PAYLOAD);
+  const first = await fixture.approvals.consume(approval.id, token, PAYLOAD);
+  const second = await fixture.approvals.consume(approval.id, token, PAYLOAD);
 
   // Assert
   assert.equal(first.ok, true);
   assert.equal(first.ok === true ? first.approval.state : null, 'consumed');
   assert.equal(second.ok, false);
   assert.equal(second.ok === false ? second.reason : null, 'already_decided');
-  fixture.harness.dispose();
+  await fixture.harness.dispose();
 });
 
-test('consume refuses a payload that changed between approval and execution', () => {
+test('consume refuses a payload that changed between approval and execution', async () => {
   // Arrange
-  const fixture = setup();
-  const { approval, token } = request(fixture);
-  fixture.approvals.decide({
+  const fixture = await setup();
+  const { approval, token } = await request(fixture);
+  await fixture.approvals.decide({
     approvalId: approval.id,
     token,
     payloadAtDecisionTime: PAYLOAD,
@@ -275,41 +275,40 @@ test('consume refuses a payload that changed between approval and execution', ()
   });
 
   // Act
-  const outcome = fixture.approvals.consume(approval.id, token, { ...PAYLOAD, body: 'swapped' });
+  const outcome = await fixture.approvals.consume(approval.id, token, { ...PAYLOAD, body: 'swapped' });
 
   // Assert
   assert.equal(outcome.ok, false);
   assert.equal(outcome.ok === false ? outcome.reason : null, 'payload_mismatch');
-  assert.equal(fixture.approvals.getApproval(approval.id)?.state, 'approved');
-  fixture.harness.dispose();
+  assert.equal((await fixture.approvals.getApproval(approval.id))?.state, 'approved');
+  await fixture.harness.dispose();
 });
 
-test('expireStale sweeps only pending approvals whose TTL has elapsed', () => {
+test('expireStale sweeps only pending approvals whose TTL has elapsed', async () => {
   // Arrange
-  const fixture = setup();
-  const stale = request(fixture);
+  const fixture = await setup();
+  const stale = await request(fixture);
   fixture.harness.clock.advanceSeconds(APPROVAL_TTL_SECONDS + 1);
-  const fresh = request(fixture, { to: 'other@example.test' });
+  const fresh = await request(fixture, { to: 'other@example.test' });
 
   // Act
-  const swept = fixture.approvals.expireStale();
+  const swept = await fixture.approvals.expireStale();
 
   // Assert
   assert.equal(swept, 1);
-  assert.equal(fixture.approvals.getApproval(stale.approval.id)?.state, 'expired');
-  assert.equal(fixture.approvals.getApproval(fresh.approval.id)?.state, 'pending');
-  fixture.harness.dispose();
+  assert.equal((await fixture.approvals.getApproval(stale.approval.id))?.state, 'expired');
+  assert.equal((await fixture.approvals.getApproval(fresh.approval.id))?.state, 'pending');
+  await fixture.harness.dispose();
 });
 
-test('the database itself refuses a self-approval row', () => {
+test('the database itself refuses a self-approval row', async () => {
   // Arrange
-  const fixture = setup();
+  const fixture = await setup();
 
   // Act / Assert: the CHECK constraint is a backstop for any future writer that
   // bypasses ApprovalService.
-  assert.throws(
-    () =>
-      fixture.harness.client.run(
+  await assert.rejects(
+    fixture.harness.client.run(
         `INSERT INTO approvals (id, task_id, action, description, payload_hash, token_hash, state,
            requested_by, decided_by, reason, created_at, expires_at, decided_at)
          VALUES ('a1', ?, 'payment', 'd', ?, ?, 'approved', 'user-1', 'user-1', NULL, '2026-08-04', '2026-08-04', '2026-08-04')`,
@@ -317,5 +316,5 @@ test('the database itself refuses a self-approval row', () => {
       ),
     /CHECK constraint failed/,
   );
-  fixture.harness.dispose();
+  await fixture.harness.dispose();
 });

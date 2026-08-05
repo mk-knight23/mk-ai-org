@@ -55,8 +55,8 @@ test('every route that requires the shared secret rejects a missing or wrong one
     }
 
     // Nothing was created by any of those attempts.
-    assert.equal(countRows(h, 'tasks'), 0);
-    assert.equal(countRows(h, 'approvals'), 0);
+    assert.equal(await countRows(h, 'tasks'), 0);
+    assert.equal(await countRows(h, 'approvals'), 0);
   });
 });
 
@@ -80,7 +80,7 @@ test('an oversized body is a clean 413', async () => {
     const response = await h.raw('POST', '/tasks', oversized);
     assert.equal(response.status, 413);
     assert.match(String(((await response.json()) as Record<string, unknown>).reason), /limit/);
-    assert.equal(countRows(h, 'tasks'), 0);
+    assert.equal(await countRows(h, 'tasks'), 0);
 
     // The process is still healthy afterwards.
     const live = await h.get('/healthz');
@@ -277,7 +277,7 @@ test('shutdown is graceful: the listener stops and the database is closed', asyn
 
     // Idempotent: a second shutdown neither throws nor double-closes.
     await h.handle.shutdown();
-    assert.throws(() => h.services.client.get('SELECT 1 AS ok'));
+    await assert.rejects(h.services.client.get('SELECT 1 AS ok'));
   } finally {
     await stopHarness(h);
   }

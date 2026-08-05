@@ -1,5 +1,5 @@
 /**
- * Dead-letter queue over the frozen SqlClient contract. Owner: Team I (I2).
+ * Dead-letter queue over the frozen AsyncSqlClient contract. Owner: Team I (I2).
  *
  * Idempotency is keyed on EventEnvelope.idempotency_key. A replayed failure of the
  * same source event updates the existing row's attempt count instead of creating a
@@ -7,7 +7,7 @@
  */
 
 import type { EventEnvelope } from '../contracts/events.ts';
-import type { SqlClient } from '../contracts/sql.ts';
+import type { AsyncSqlClient } from '../contracts/sql.ts';
 import type { Clock } from './timing.ts';
 
 export const DEAD_LETTER_STATUSES = ['dead', 'requeued', 'quarantined'] as const;
@@ -51,8 +51,8 @@ CREATE TABLE IF NOT EXISTS dead_letters (
 CREATE INDEX IF NOT EXISTS dead_letters_status_idx ON dead_letters (status, updated_at);
 `;
 
-export function initDeadLetterStore(sql: SqlClient): void {
-  sql.exec(SCHEMA);
+export async function initDeadLetterStore(sql: AsyncSqlClient): Promise<void> {
+  await sql.exec(SCHEMA);
 }
 
 export interface EnqueueInput {
@@ -76,41 +76,41 @@ function nowIso(deps: DeadLetterDeps): string {
   return new Date(deps.clock()).toISOString();
 }
 
-function findByKey(sql: SqlClient, key: string): DeadLetterRow | undefined {
-  return sql.get<DeadLetterRow>('SELECT * FROM dead_letters WHERE idempotency_key = ?', [key]);
+async function findByKey(sql: AsyncSqlClient, key: string): Promise<DeadLetterRow | undefined> {
+  return await sql.get<DeadLetterRow>('SELECT * FROM dead_letters WHERE idempotency_key = ?', [key]);
 }
 
-export function getDeadLetter(sql: SqlClient, id: string): DeadLetterRow | undefined {
-  return sql.get<DeadLetterRow>('SELECT * FROM dead_letters WHERE id = ?', [id]);
+export async function getDeadLetter(sql: AsyncSqlClient, id: string): Promise<DeadLetterRow | undefined> {
+  return await sql.get<DeadLetterRow>('SELECT * FROM dead_letters WHERE id = ?', [id]);
 }
 
-export function findDeadLetterByKey(sql: SqlClient, key: string): DeadLetterRow | undefined {
-  return findByKey(sql, key);
+export async function findDeadLetterByKey(sql: AsyncSqlClient, key: string): Promise<DeadLetterRow | undefined> {
+  return await findByKey(sql, key);
 }
 
 /**
  * Records a final failure. Idempotent on `event.idempotency_key`:
  * the second call for the same key returns created=false and keeps one row.
  */
-export function enqueueDeadLetter(
-  sql: SqlClient,
+export async function enqueueDeadLetter(
+  sql: AsyncSqlClient,
   input: EnqueueInput,
   deps: DeadLetterDeps,
-): EnqueueResult {
+): Promise<EnqueueResult> {
   const newId = deps.newId ?? (() => `dl-${input.event.idempotency_key}`);
   const ts = nowIso(deps);
 
-  return sql.transaction(() => {
-    const existing = findByKey(sql, input.event.idempotency_key);
+  return await sql.transaction(async () => {
+    const existing = await findByKey(sql, input.event.idempotency_key);
     if (existing !== undefined) {
       // Keep the highest attempt count seen; never duplicate the letter.
       const attempts = Math.max(existing.attempts, input.attempts);
-      sql.run('UPDATE dead_letters SET attempts = ?, updated_at = ? WHERE id = ?', [
+      await sql.run('UPDATE dead_letters SET attempts = ?, updated_at = ? WHERE id = ?', [
         attempts,
         ts,
         existing.id,
       ]);
-      const row = getDeadLetter(sql, existing.id) as DeadLetterRow;
+      const row = await getDeadLetter(sql, existing.id) as DeadLetterRow;
       return {
         created: false,
         row,
@@ -119,7 +119,7 @@ export function enqueueDeadLetter(
     }
 
     const id = newId();
-    sql.run(
+    await sql.run(
       `INSERT INTO dead_letters
        (id, idempotency_key, event_id, event_type, task_id, actor, payload_json,
         attempts, reason, status, requeue_count, first_seen_at, updated_at)
@@ -140,7 +140,7 @@ export function enqueueDeadLetter(
         ts,
       ],
     );
-    const row = getDeadLetter(sql, id) as DeadLetterRow;
+    const row = await getDeadLetter(sql, id) as DeadLetterRow;
     return { created: true, row, reason: `dead letter ${id} created` };
   });
 }
@@ -150,22 +150,22 @@ export interface ListOptions {
   readonly limit?: number;
 }
 
-export function listDeadLetters(sql: SqlClient, opts: ListOptions = {}): DeadLetterRow[] {
+export async function listDeadLetters(sql: AsyncSqlClient, opts: ListOptions = {}): Promise<DeadLetterRow[]> {
   const limit = opts.limit ?? 50;
   if (opts.status !== undefined) {
-    return sql.all<DeadLetterRow>(
+    return await sql.all<DeadLetterRow>(
       'SELECT * FROM dead_letters WHERE status = ? ORDER BY first_seen_at ASC, id ASC LIMIT ?',
       [opts.status, limit],
     );
   }
-  return sql.all<DeadLetterRow>(
+  return await sql.all<DeadLetterRow>(
     'SELECT * FROM dead_letters ORDER BY first_seen_at ASC, id ASC LIMIT ?',
     [limit],
   );
 }
 
-export function countByStatus(sql: SqlClient): Readonly<Record<string, number>> {
-  const rows = sql.all<{ status: string; n: number }>(
+export async function countByStatus(sql: AsyncSqlClient): Promise<Readonly<Record<string, number>>> {
+  const rows = await sql.all<{ status: string; n: number }>(
     'SELECT status, COUNT(*) AS n FROM dead_letters GROUP BY status',
   );
   const out: Record<string, number> = {};
@@ -185,14 +185,14 @@ export interface RequeueResult {
  * Requeues a dead letter for another run. Once MAX_REQUEUE_ATTEMPTS is reached the
  * letter is quarantined instead — an endlessly requeued letter is a loop, not a fix.
  */
-export function requeueDeadLetter(
-  sql: SqlClient,
+export async function requeueDeadLetter(
+  sql: AsyncSqlClient,
   id: string,
   deps: DeadLetterDeps,
-): RequeueResult {
+): Promise<RequeueResult> {
   const ts = nowIso(deps);
-  return sql.transaction(() => {
-    const row = getDeadLetter(sql, id);
+  return await sql.transaction(async () => {
+    const row = await getDeadLetter(sql, id);
     if (row === undefined) {
       return { requeued: false, row: undefined, replay: null, reason: `dead letter ${id} not found` };
     }
@@ -205,7 +205,7 @@ export function requeueDeadLetter(
       };
     }
     if (row.requeue_count >= MAX_REQUEUE_ATTEMPTS) {
-      sql.run(
+      await sql.run(
         'UPDATE dead_letters SET status = ?, reason = ?, updated_at = ? WHERE id = ?',
         [
           'quarantined',
@@ -216,17 +216,17 @@ export function requeueDeadLetter(
       );
       return {
         requeued: false,
-        row: getDeadLetter(sql, id),
+        row: await getDeadLetter(sql, id),
         replay: null,
         reason: `requeue limit ${MAX_REQUEUE_ATTEMPTS} reached; dead letter ${id} quarantined`,
       };
     }
 
-    sql.run(
+    await sql.run(
       'UPDATE dead_letters SET status = ?, requeue_count = ?, updated_at = ? WHERE id = ?',
       ['requeued', row.requeue_count + 1, ts, id],
     );
-    const updated = getDeadLetter(sql, id) as DeadLetterRow;
+    const updated = await getDeadLetter(sql, id) as DeadLetterRow;
     return {
       requeued: true,
       row: updated,
@@ -242,14 +242,14 @@ export interface QuarantineResult {
   readonly reason: string;
 }
 
-export function quarantineDeadLetter(
-  sql: SqlClient,
+export async function quarantineDeadLetter(
+  sql: AsyncSqlClient,
   id: string,
   detail: string,
   deps: DeadLetterDeps,
-): QuarantineResult {
+): Promise<QuarantineResult> {
   const ts = nowIso(deps);
-  const changed = sql.run(
+  const changed = await sql.run(
     'UPDATE dead_letters SET status = ?, reason = ?, updated_at = ? WHERE id = ?',
     ['quarantined', detail, ts, id],
   );
@@ -258,7 +258,7 @@ export function quarantineDeadLetter(
   }
   return {
     quarantined: true,
-    row: getDeadLetter(sql, id),
+    row: await getDeadLetter(sql, id),
     reason: `dead letter ${id} quarantined: ${detail}`,
   };
 }

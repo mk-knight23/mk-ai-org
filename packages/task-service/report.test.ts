@@ -35,7 +35,7 @@ test('a worker report drives the transition the service decides on', async () =>
     assert.equal(body.to, 'failed');
     assert.equal(body.transitioned, true);
 
-    const stored = h.services.tasks.getTask(taskId);
+    const stored = await h.services.tasks.getTask(taskId);
     assert.ok(stored !== undefined);
     assert.equal(stored.state, 'failed');
   });
@@ -59,7 +59,7 @@ test('a worker reporting success does NOT by itself mark the task completed', as
     assert.equal(body.to, 'validating');
     assert.notEqual(body.to, 'completed');
 
-    const stored = h.services.tasks.getTask(taskId);
+    const stored = await h.services.tasks.getTask(taskId);
     assert.ok(stored !== undefined);
     assert.equal(stored.state, 'validating');
     assert.notEqual(stored.state, 'completed');
@@ -81,11 +81,11 @@ test('an illegal transition is refused with an error naming both states, and not
     assert.match(String(body.reason), /illegal task transition "queued" -> "validating"/);
     assert.match(String(body.reason), /LEGAL_TRANSITIONS/);
 
-    const stored = h.services.tasks.getTask(taskId);
+    const stored = await h.services.tasks.getTask(taskId);
     assert.ok(stored !== undefined);
     assert.equal(stored.state, 'queued');
     // Refused, not dropped.
-    assert.equal(h.services.deadLetters.listUnresolved().length, 1);
+    assert.equal((await h.services.deadLetters.listUnresolved()).length, 1);
   });
 });
 
@@ -109,15 +109,15 @@ test('the cost row and the transition are atomic: ledger sum equals tasks.spent_
     assert.equal(body.cost.claimed_usd, 12.5);
     assert.notEqual(body.cost.usd, 12.5);
 
-    const ledger = h.services.client.get<{ total: number }>(
+    const ledger = await h.services.client.get<{ total: number }>(
       'SELECT SUM(usd) AS total FROM cost_ledger WHERE task_id = ?',
       [taskId],
     );
-    const stored = h.services.tasks.getTask(taskId);
+    const stored = await h.services.tasks.getTask(taskId);
     assert.ok(ledger !== undefined && stored !== undefined);
     assert.equal(Number(ledger.total), stored.spent_usd);
     assert.equal(Number(ledger.total), Number(body.cost.usd));
-    assert.equal(countRows(h, 'cost_ledger'), 1);
+    assert.equal(await countRows(h, 'cost_ledger'), 1);
 
     const cost = await h.get('/cost');
     const costBody = (await cost.json()) as Record<string, unknown>;
@@ -141,8 +141,8 @@ test('an unpriceable model refuses the whole report: no cost row, no transition,
     assert.match(String(body.reason), /pricing unverified/);
     assert.equal(typeof body.dead_letter_id, 'string');
 
-    assert.equal(countRows(h, 'cost_ledger'), 0);
-    const stored = h.services.tasks.getTask(taskId);
+    assert.equal(await countRows(h, 'cost_ledger'), 0);
+    const stored = await h.services.tasks.getTask(taskId);
     assert.ok(stored !== undefined);
     assert.equal(stored.state, 'running');
     assert.equal(stored.spent_usd, 0);
@@ -163,7 +163,7 @@ test('a model that is not in the registry is refused rather than assigned a prov
       String(((await response.json()) as Record<string, unknown>).reason),
       /not in the provider registry/,
     );
-    assert.equal(countRows(h, 'cost_ledger'), 0);
+    assert.equal(await countRows(h, 'cost_ledger'), 0);
   });
 });
 
@@ -182,7 +182,7 @@ test('needs_approval creates a gate without transitioning the task', async () =>
     assert.equal(body.to, 'running');
     assert.equal(typeof body.approval_id, 'string');
     assert.equal(typeof body.approval_token, 'string');
-    assert.equal(countRows(h, 'approvals'), 1);
+    assert.equal(await countRows(h, 'approvals'), 1);
   });
 });
 
@@ -194,7 +194,7 @@ test('a report for an unknown task is a 404 and writes nothing', async () => {
       tokens_out: 0,
     });
     assert.equal(response.status, 404);
-    assert.equal(countRows(h, 'cost_ledger'), 0);
+    assert.equal(await countRows(h, 'cost_ledger'), 0);
   });
 });
 

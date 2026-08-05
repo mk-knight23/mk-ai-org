@@ -42,10 +42,10 @@ function actorFrom(body: unknown, fallback: string): string {
 }
 
 /** Risky in-flight work, read from durable state, for the stop to mark. */
-function riskyInFlight(services: Services): readonly InFlightTask[] {
+async function riskyInFlight(services: Services): Promise<readonly InFlightTask[]> {
   const statePlaceholders = CANCELLABLE_STATES.map(() => '?').join(', ');
   const riskPlaceholders = RISKY_LEVELS.map(() => '?').join(', ');
-  const rows = services.client.all<{ id: string; risk: string; state: string }>(
+  const rows = await services.client.all<{ id: string; risk: string; state: string }>(
     `SELECT id, risk, state FROM tasks
       WHERE state IN (${statePlaceholders}) AND risk IN (${riskPlaceholders})
       ORDER BY updated_at, id LIMIT 500`,
@@ -58,13 +58,13 @@ function riskyInFlight(services: Services): readonly InFlightTask[] {
   );
 }
 
-export function engageStop(services: Services, body: unknown): Readonly<Record<string, unknown>> {
-  const result = engageEmergencyStop(
+export async function engageStop(services: Services, body: unknown): Promise<Readonly<Record<string, unknown>>> {
+  const result = await engageEmergencyStop(
     services.client,
     {
       actor: actorFrom(body, 'operator'),
       reason: reasonFrom(body, 'emergency stop'),
-      in_flight: riskyInFlight(services),
+      in_flight: await riskyInFlight(services),
     },
     { clock: services.msClock, newId: () => services.ids.next() },
   );
@@ -83,8 +83,8 @@ export function engageStop(services: Services, body: unknown): Readonly<Record<s
   });
 }
 
-export function releaseStop(services: Services, body: unknown): Readonly<Record<string, unknown>> {
-  const result = resumeFromEmergencyStop(
+export async function releaseStop(services: Services, body: unknown): Promise<Readonly<Record<string, unknown>>> {
+  const result = await resumeFromEmergencyStop(
     services.client,
     { actor: actorFrom(body, 'operator'), reason: reasonFrom(body, 'operator resume') },
     { clock: services.msClock, newId: () => services.ids.next() },
@@ -110,13 +110,13 @@ export interface CancelResult {
  * back. Reporting those as done would be a lie in the one place an operator is
  * least able to check it.
  */
-export function cancelTask(services: Services, body: unknown): CancelResult {
+export async function cancelTask(services: Services, body: unknown): Promise<CancelResult> {
   const record = body === null || typeof body !== 'object' ? {} : (body as Record<string, unknown>);
   const taskId = typeof record.task_id === 'string' ? record.task_id : null;
   if (taskId === null) {
     return { status: 400, body: Object.freeze({ ok: false, reason: 'task_id is required' }) };
   }
-  const task = services.tasks.getTask(taskId);
+  const task = await services.tasks.getTask(taskId);
   if (task === undefined) {
     return { status: 404, body: Object.freeze({ ok: false, reason: 'task not found' }) };
   }
@@ -131,7 +131,7 @@ export function cancelTask(services: Services, body: unknown): CancelResult {
     };
   }
 
-  const moved = services.tasks.transition(taskId, 'cancelled', {
+  const moved = await services.tasks.transition(taskId, 'cancelled', {
     actor: actorFrom(body, 'operator'),
     reason: reasonFrom(body, 'cancelled by emergency stop'),
     expectedFrom: task.state,
@@ -191,13 +191,13 @@ export async function healthReport(services: Services): Promise<HealthReport> {
 }
 
 /** Liveness only. Deliberately does not depend on peers: this is the container probe. */
-export function liveness(services: Services): Readonly<Record<string, unknown>> {
-  const row = services.client.get<{ ok: number }>('SELECT 1 AS ok');
+export async function liveness(services: Services): Promise<Readonly<Record<string, unknown>>> {
+  const row = await services.client.get<{ ok: number }>('SELECT 1 AS ok');
   return Object.freeze({
     ok: row !== undefined && Number(row.ok) === 1,
     service: 'task-service',
     state_backend: services.config.databaseBackend,
-    stopped: readStopFlag(services.client).stopped,
+    stopped: (await readStopFlag(services.client)).stopped,
   });
 }
 
@@ -206,13 +206,13 @@ export function liveness(services: Services): Readonly<Record<string, unknown>> 
  * The path name comes from the caller; the ANSWER states which backend actually
  * responded, so a green check can never be misread as "Postgres is up".
  */
-export function databaseProbe(services: Services): Readonly<Record<string, unknown>> {
-  const row = services.client.get<{ ok: number }>('SELECT 1 AS ok');
+export async function databaseProbe(services: Services): Promise<Readonly<Record<string, unknown>>> {
+  const row = await services.client.get<{ ok: number }>('SELECT 1 AS ok');
   const healthy = row !== undefined && Number(row.ok) === 1;
   return Object.freeze({
     ok: healthy,
     backend: services.config.databaseBackend,
-    note: 'this build runs the synchronous SqlClient on SQLite; no PostgreSQL connection exists (blocker B-10)',
+    note: 'this build runs the synchronous AsyncSqlClient on SQLite; no PostgreSQL connection exists (blocker B-10)',
   });
 }
 
@@ -220,12 +220,12 @@ const TASK_STATE_SUMMARY_SQL =
   'SELECT state, COUNT(*) AS n FROM tasks GROUP BY state ORDER BY state';
 
 /** Read-only operator summary. Always answerable, stopped or not. */
-export function statusReport(services: Services): Readonly<Record<string, unknown>> {
-  const flag = readStopFlag(services.client);
-  const states = services.client.all<{ state: string; n: number }>(TASK_STATE_SUMMARY_SQL);
+export async function statusReport(services: Services): Promise<Readonly<Record<string, unknown>>> {
+  const flag = await readStopFlag(services.client);
+  const states = await services.client.all<{ state: string; n: number }>(TASK_STATE_SUMMARY_SQL);
   const byState: Record<string, number> = {};
   for (const row of states) byState[row.state] = Number(row.n);
-  const integration = services.integrations.get('task-service');
+  const integration = await services.integrations.get('task-service');
 
   return Object.freeze({
     service: 'task-service',
@@ -235,17 +235,17 @@ export function statusReport(services: Services): Readonly<Record<string, unknow
       actor: flag.actor,
       reason: flag.reason,
       updated_at: flag.updated_at,
-      marked_for_cancellation: listCancellationMarks(services.client, 'marked').length,
+      marked_for_cancellation: (await listCancellationMarks(services.client, 'marked')).length,
     }),
     tasks_by_state: Object.freeze(byState),
-    spend: readSpendWindows(services.client, services.clock),
-    dead_letters_unresolved: services.deadLetters.listUnresolved().length,
+    spend: await readSpendWindows(services.client, services.clock),
+    dead_letters_unresolved: (await services.deadLetters.listUnresolved()).length,
     integration_classification: integration === undefined ? 'not_implemented' : integration.classification,
   });
 }
 
-export function costReport(services: Services): Readonly<Record<string, unknown>> {
-  const report = buildCostReport(services.client, services.clock, {
+export async function costReport(services: Services): Promise<Readonly<Record<string, unknown>>> {
+  const report = await buildCostReport(services.client, services.clock, {
     routine_task_target_usd: BUDGET.ROUTINE_TASK_TARGET_USD,
     heavy_task_target_usd: BUDGET.HEAVY_TASK_TARGET_USD,
     daily_warning_usd: BUDGET.DAILY_WARNING_USD,

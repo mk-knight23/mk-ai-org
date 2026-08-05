@@ -4,18 +4,18 @@
  * Design rules:
  *  - every check runs in parallel and is individually timed out, so one hung
  *    dependency can never hang the aggregate report;
- *  - all I/O is injected (fetch-like function, SqlClient, host metric reader) so
+ *  - all I/O is injected (fetch-like function, AsyncSqlClient, host metric reader) so
  *    the suite needs no network, no database server and no real sleeping;
  *  - thresholds are named constants, never inline numbers;
  *  - every HTTP component carries its OWN base URL (blocker B-18). See
  *    ./health-endpoints.ts for why a single shared host was actively misleading.
  *    postgres is not an HTTP target: its per-component endpoint is the injected
- *    SqlClient, which the caller builds from DATABASE_URL and which never shared
+ *    AsyncSqlClient, which the caller builds from DATABASE_URL and which never shared
  *    the old `host` field.
  */
 
 import type { EventEnvelope } from '../contracts/events.ts';
-import type { SqlClient } from '../contracts/sql.ts';
+import type { AsyncSqlClient } from '../contracts/sql.ts';
 import { createEvent, RELIABILITY_ACTORS } from './event.ts';
 import type { HealthEndpoints, HttpComponentName } from './health-endpoints.ts';
 import { buildProbeUrl, resolveEndpoint } from './health-endpoints.ts';
@@ -83,7 +83,7 @@ export interface HealthDeps {
   readonly timer: TimerFactory;
   readonly fetch: FetchLike;
   /** Null when the database is intentionally out of scope for this probe. */
-  readonly sql: SqlClient | null;
+  readonly sql: AsyncSqlClient | null;
   readonly hostMetrics: () => Promise<HostMetrics>;
   /**
    * One base URL per HTTP component. Required: there is no shared-host fallback, and a
@@ -193,9 +193,9 @@ async function checkHttp(target: HttpTarget, deps: HealthDeps): Promise<Componen
 async function checkPostgres(deps: HealthDeps): Promise<ComponentHealth> {
   const startedAt = deps.clock();
   if (deps.sql === null) {
-    return component('postgres', 'critical', 'no SqlClient supplied to the probe', 0);
+    return component('postgres', 'critical', 'no AsyncSqlClient supplied to the probe', 0);
   }
-  const row = deps.sql.get<{ ok: number }>('SELECT 1 AS ok');
+  const row = await deps.sql.get<{ ok: number }>('SELECT 1 AS ok');
   const latency = deps.clock() - startedAt;
   if (row === undefined || Number(row.ok) !== 1) {
     return component('postgres', 'critical', 'SELECT 1 did not return 1', latency);

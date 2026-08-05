@@ -9,7 +9,7 @@
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import type { SqlClient } from '../contracts/sql.ts';
+import type { AsyncSqlClient } from '../contracts/sql.ts';
 import { sha256Hex } from './canonical-json.ts';
 import { SchemaDriftError } from './errors.ts';
 import { toSqlite } from './sql/dialect.ts';
@@ -58,16 +58,19 @@ export function ddlForDialect(source: string, dialect: Dialect): string {
  * Applies the schema if it has not been applied yet. Safe to call on every boot.
  * Throws SchemaDriftError when the recorded checksum disagrees with the file.
  */
-export function migrate(client: SqlClient, options: MigrateOptions = {}): MigrationResult {
+export async function migrate(
+  client: AsyncSqlClient,
+  options: MigrateOptions = {},
+): Promise<MigrationResult> {
   const dialect: Dialect = options.dialect ?? 'sqlite';
   const version = options.version ?? MIGRATION_VERSION;
   const source = options.ddl ?? readSchemaSource();
   const checksum = sha256Hex(source);
   const now = options.now ?? ((): string => new Date().toISOString());
 
-  client.exec(MIGRATIONS_TABLE);
+  await client.exec(MIGRATIONS_TABLE);
 
-  const existing = client.get<{ version: string; checksum: string }>(
+  const existing = await client.get<{ version: string; checksum: string }>(
     'SELECT version, checksum FROM schema_migrations WHERE version = ?',
     [version],
   );
@@ -80,9 +83,9 @@ export function migrate(client: SqlClient, options: MigrateOptions = {}): Migrat
   }
 
   const ddl = ddlForDialect(source, dialect);
-  client.transaction(() => {
-    client.exec(ddl);
-    client.run(
+  await client.transaction(async () => {
+    await client.exec(ddl);
+    await client.run(
       'INSERT INTO schema_migrations (version, checksum, dialect, applied_at) VALUES (?, ?, ?, ?)',
       [version, checksum, dialect, now()],
     );
@@ -91,8 +94,8 @@ export function migrate(client: SqlClient, options: MigrateOptions = {}): Migrat
   return { version, checksum, dialect, applied: true };
 }
 
-export function appliedMigrations(
-  client: SqlClient,
-): { version: string; checksum: string; dialect: string; applied_at: string }[] {
+export async function appliedMigrations(
+  client: AsyncSqlClient,
+): Promise<{ version: string; checksum: string; dialect: string; applied_at: string }[]> {
   return client.all('SELECT version, checksum, dialect, applied_at FROM schema_migrations ORDER BY version');
 }

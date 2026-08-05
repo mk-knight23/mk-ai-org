@@ -106,7 +106,7 @@ test('a malformed endpoint is reported without echoing the configured value', as
   );
 });
 
-test('config resolves the endpoints once, and reports only which are configured', () => {
+test('config resolves the endpoints once, and reports only which are configured', async () => {
   const dir = createTempDir();
   const config = loadConfig(testEnv(dir));
   assert.equal(config.healthEndpoints.litellm, TEST_ENDPOINT_ENV.LITELLM_BASE_URL);
@@ -121,7 +121,7 @@ test('config resolves the endpoints once, and reports only which are configured'
 // The self-probe short circuit
 // ---------------------------------------------------------------------------
 
-test('effectivePort resolves a defaulted port from the scheme', () => {
+test('effectivePort resolves a defaulted port from the scheme', async () => {
   assert.equal(effectivePort(new URL('http://task-service:8080/health')), 8080);
   assert.equal(effectivePort(new URL('http://task-service/health')), 80);
   assert.equal(effectivePort(new URL('https://task-service/health')), 443);
@@ -133,7 +133,7 @@ test('effectivePort resolves a defaulted port from the scheme', () => {
  * produced NaN, missed the self-check, and made /health fetch its own /health forever.
  * A health endpoint that hangs is worse than one that fails.
  */
-test('a self probe is recognised even when the base URL omits its port', () => {
+test('a self probe is recognised even when the base URL omits its port', async () => {
   const options = {
     port: SERVICE_PORTS.task_service,
     fetch: async () => ({ ok: false, status: 599 }),
@@ -144,7 +144,7 @@ test('a self probe is recognised even when the base URL omits its port', () => {
   assert.equal(isSelfProbe('http://litellm:4000/health/liveliness', options), false);
 });
 
-test('a self probe is recognised by port when no base URL is configured', () => {
+test('a self probe is recognised by port when no base URL is configured', async () => {
   const options = {
     port: SERVICE_PORTS.task_service,
     fetch: async () => ({ ok: false, status: 599 }),

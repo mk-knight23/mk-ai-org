@@ -98,7 +98,7 @@ export function createTempDir(): string {
 export async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
   const dir = options.dir ?? createTempDir();
   const config = loadConfig(testEnv(dir, options.env ?? {}));
-  const services = buildServices(config, {
+  const services = await buildServices(config, {
     log: silentLogger,
     fetch: fakePeerFetch,
     hostMetrics: async () => FIXED_HOST_METRICS,
@@ -201,8 +201,10 @@ export function intakeEnvelope(options: IntakeOptions = {}): Readonly<Record<str
 }
 
 /** Number of rows in a table. Used to prove idempotency by row count, not by id. */
-export function countRows(harness: Harness, table: string): number {
+export async function countRows(harness: Harness, table: string): Promise<number> {
   if (!/^[a-z_]+$/.test(table)) throw new Error(`unsafe table name ${table}`);
-  const row = harness.services.client.get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`);
+  const row = await harness.services.client.get<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM ${table}`,
+  );
   return row === undefined ? 0 : Number(row.n);
 }

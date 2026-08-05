@@ -178,13 +178,13 @@ function describe(error: unknown): string {
   return error instanceof Error ? `${error.name}: ${error.message}` : 'non_error_throw';
 }
 
-function quarantine(services: Services, taskId: string, reason: string): string | null {
+async function quarantine(services: Services, taskId: string, reason: string): Promise<string | null> {
   try {
-    return services.deadLetters.quarantine({
+    return (await services.deadLetters.quarantine({
       event: { id: services.ids.next(), type: 'task.result', task_id: taskId, payload: { reason } },
       failureReason: reason,
       attempts: 1,
-    }).id;
+    })).id;
   } catch (error: unknown) {
     services.log({ level: 'error', event: 'dead_letter_failed', detail: describe(error) });
     return null;
@@ -192,12 +192,12 @@ function quarantine(services: Services, taskId: string, reason: string): string 
 }
 
 /** Applies one worker report. Never throws. */
-export function applyReport(services: Services, taskId: string, body: unknown): ReportOutcome {
+export async function applyReport(services: Services, taskId: string, body: unknown): Promise<ReportOutcome> {
   const parsed = parse(body);
   if (!parsed.ok) return { kind: 'invalid', reason: parsed.reason };
   const report = parsed.value;
 
-  const task = services.tasks.getTask(taskId);
+  const task = await services.tasks.getTask(taskId);
   if (task === undefined) return { kind: 'not_found' };
 
   const pricing = price(report);
@@ -205,21 +205,21 @@ export function applyReport(services: Services, taskId: string, body: unknown): 
     return {
       kind: 'refused',
       reason: pricing.reason,
-      dead_letter_id: quarantine(services, taskId, pricing.reason),
+      dead_letter_id: await quarantine(services, taskId, pricing.reason),
     };
   }
 
   const target = OUTCOME_TARGET[report.outcome] ?? null;
   if (target !== null && !isLegalTransition(task.state, target)) {
     const reason = `illegal task transition "${task.state}" -> "${target}": not present in LEGAL_TRANSITIONS`;
-    return { kind: 'refused', reason, dead_letter_id: quarantine(services, taskId, reason) };
+    return { kind: 'refused', reason, dead_letter_id: await quarantine(services, taskId, reason) };
   }
 
   try {
-    return services.client.transaction((): ReportOutcome => {
+    return await services.client.transaction(async (): Promise<ReportOutcome> => {
       let cost: CostApplied | null = null;
       if (pricing.priced !== null) {
-        const recorded = services.tasks.recordCost(taskId, {
+        const recorded = await services.tasks.recordCost(taskId, {
           alias: task.model_alias ?? 'unrouted',
           real_model: pricing.priced.real_model,
           provider: pricing.priced.provider,
@@ -238,7 +238,7 @@ export function applyReport(services: Services, taskId: string, body: unknown): 
       }
 
       if (target === null) {
-        const requested = services.approvals.requestApproval({
+        const requested = await services.approvals.requestApproval({
           taskId,
           action: WORKER_APPROVAL_ACTION,
           description: report.result ?? `worker requested approval to continue task ${taskId}`,
@@ -259,7 +259,7 @@ export function applyReport(services: Services, taskId: string, body: unknown): 
         };
       }
 
-      const moved = services.tasks.transition(taskId, target, {
+      const moved = await services.tasks.transition(taskId, target, {
         actor: `worker:${task.worker}`,
         reason: `worker reported ${report.outcome}`,
         expectedFrom: task.state,
@@ -281,6 +281,6 @@ export function applyReport(services: Services, taskId: string, body: unknown): 
     });
   } catch (error: unknown) {
     const reason = describe(error);
-    return { kind: 'refused', reason, dead_letter_id: quarantine(services, taskId, reason) };
+    return { kind: 'refused', reason, dead_letter_id: await quarantine(services, taskId, reason) };
   }
 }

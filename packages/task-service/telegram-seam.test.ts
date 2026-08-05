@@ -8,6 +8,7 @@
  */
 
 import test from 'node:test';
+import type { SqlClient } from '../contracts/sql.ts';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
@@ -33,6 +34,20 @@ import {
   withHarness,
 } from './test-support.ts';
 import type { Harness } from './test-support.ts';
+
+/**
+ * The synchronous handle the in-process ApprovalLookup requires.
+ *
+ * `ApprovalLookup.findByTokenHash` is declared synchronous in packages/telegram, so it
+ * cannot await. After the D-0012 async port this is the ONLY consumer left on the sync
+ * surface, and it is SQLite-only — `PgClient` has no synchronous view. See the note on
+ * `Services.syncClient` in ../task-service/wiring.ts.
+ */
+function syncClientOf(h: Harness): SqlClient {
+  const sync = h.services.syncClient;
+  assert.ok(sync !== null, 'the harness opens its own database, so a sync handle exists');
+  return sync;
+}
 
 test('the payload-hash resolver returns a real sha256, and a refusal sentinel otherwise', async () => {
   await withHarness(async (h) => {
@@ -75,7 +90,7 @@ test('the in-process ApprovalLookup finds a core-issued approval by its token ha
     const body = (await created.json()) as Record<string, unknown>;
     const token = String(body.approval_token);
 
-    const lookup = createApprovalLookup(h.services.client);
+    const lookup = createApprovalLookup(syncClientOf(h));
     const tokenHash = createHash('sha256').update(token, 'utf8').digest('hex');
     const found = lookup.findByTokenHash(tokenHash);
     assert.ok(found !== undefined);
@@ -88,7 +103,7 @@ test('the in-process ApprovalLookup finds a core-issued approval by its token ha
     assert.equal(await resolve(found.task_id), found.payload_hash);
 
     // Tampering with what would run breaks the binding, which is the whole point.
-    h.services.client.run('UPDATE tasks SET goal = ? WHERE id = ?', ['different', found.task_id]);
+    await h.services.client.run('UPDATE tasks SET goal = ? WHERE id = ?', ['different', found.task_id]);
     assert.notEqual(await resolve(found.task_id), found.payload_hash);
   });
 });
@@ -172,7 +187,7 @@ test('a hex encoding of the same entropy would exceed the callback budget', asyn
       callbackData: ['1', 'a', sameEntropyAsHex].join('|'),
       actorUserId: TEST_DECIDER,
       allowlist: [TEST_OPERATOR, TEST_DECIDER],
-      store: createApprovalLookup(h.services.client),
+      store: createApprovalLookup(syncClientOf(h)),
       now: new Date(),
     });
     assert.equal(verdict.ok, false);
@@ -187,7 +202,7 @@ test('a hex encoding of the same entropy would exceed the callback budget', asyn
 test('a real token passes end to end through the adapter, callback data and verifier', async () => {
   await withHarness(async (h) => {
     const { token } = await mintToken(h, 906);
-    const lookup = createApprovalLookup(h.services.client);
+    const lookup = createApprovalLookup(syncClientOf(h));
     const resolve = createPayloadHashResolver(adapterClient(h));
 
     const found = lookup.findByTokenHash(createHash('sha256').update(token, 'utf8').digest('hex'));
@@ -219,7 +234,7 @@ test('a real token passes end to end through the adapter, callback data and veri
       createHash('sha256').update(second, 'utf8').digest('hex'),
     );
     assert.ok(secondFound !== undefined);
-    h.services.client.run('UPDATE tasks SET goal = ? WHERE id = ?', [
+    await h.services.client.run('UPDATE tasks SET goal = ? WHERE id = ?', [
       'email somebody else entirely',
       secondFound.task_id,
     ]);
@@ -238,7 +253,7 @@ test('a real token passes end to end through the adapter, callback data and veri
 
 test('a malformed token hash is not looked up at all', async () => {
   await withHarness(async (h) => {
-    const lookup = createApprovalLookup(h.services.client);
+    const lookup = createApprovalLookup(syncClientOf(h));
     assert.equal(lookup.findByTokenHash('not-a-hash'), undefined);
     assert.equal(lookup.findByTokenHash(''), undefined);
   });

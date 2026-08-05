@@ -12,7 +12,7 @@
 
 import { statfsSync } from 'node:fs';
 import { freemem, totalmem } from 'node:os';
-import type { SqlClient } from '../contracts/sql.ts';
+import type { AsyncSqlClient } from '../contracts/sql.ts';
 import { SERVICE_PORTS } from '../contracts/sql.ts';
 import type { FetchLike, HostMetrics } from '../reliability/index.ts';
 
@@ -109,8 +109,8 @@ export function ramUsedPct(): number {
   return Math.round(((total - freemem()) / total) * 100);
 }
 
-export function queueDepth(sql: SqlClient): number {
-  const row = sql.get<{ n: number }>("SELECT COUNT(*) AS n FROM tasks WHERE state = 'queued'");
+export async function queueDepth(sql: AsyncSqlClient): Promise<number> {
+  const row = await sql.get<{ n: number }>("SELECT COUNT(*) AS n FROM tasks WHERE state = 'queued'");
   return row === undefined ? 0 : Number(row.n);
 }
 
@@ -119,14 +119,14 @@ export function queueDepth(sql: SqlClient): number {
  * aggregate must not read "plenty of space" from a failed measurement.
  */
 export function createHostMetricsReader(
-  sql: SqlClient,
+  sql: AsyncSqlClient,
   statePath: string,
 ): () => Promise<HostMetrics> {
   return async (): Promise<HostMetrics> =>
     Object.freeze({
       disk_used_pct: diskUsedPct(statePath) ?? 100,
       ram_used_pct: ramUsedPct(),
-      queue_depth: queueDepth(sql),
+      queue_depth: await queueDepth(sql),
     });
 }
 

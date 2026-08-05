@@ -13,24 +13,24 @@ import type { RequestApprovalResult } from './approval-service.ts';
 import { fixedClock, uuidSource } from './clock.ts';
 import type { Clock, IdSource } from './clock.ts';
 import { migrate } from './migrate.ts';
-import { SqliteClient } from './sql/sqlite-client.ts';
+import { AsyncSqliteClient } from './sql/async-sqlite-client.ts';
 import { TaskService } from './task-service.ts';
 
 export const TEST_EPOCH = '2026-08-04T09:00:00.000Z';
 
 export interface Harness {
-  readonly client: SqliteClient;
+  readonly client: AsyncSqliteClient;
   readonly clock: Clock & { advanceSeconds(seconds: number): void };
   readonly ids: IdSource;
   /** Directory holding the database file, or null for an in-memory database. */
   readonly dir: string | null;
   readonly file: string | null;
-  dispose(): void;
+  dispose(): Promise<void>;
 }
 
-function build(location: string, dir: string | null): Harness {
-  const client = new SqliteClient({ location });
-  migrate(client, { dialect: 'sqlite' });
+async function build(location: string, dir: string | null): Promise<Harness> {
+  const client = new AsyncSqliteClient({ location });
+  await migrate(client, { dialect: 'sqlite' });
   const clock = fixedClock(TEST_EPOCH);
   return {
     client,
@@ -38,20 +38,20 @@ function build(location: string, dir: string | null): Harness {
     ids: uuidSource,
     dir,
     file: dir === null ? null : location,
-    dispose: (): void => {
-      client.close();
+    dispose: async (): Promise<void> => {
+      await client.close();
       if (dir !== null) rmSync(dir, { recursive: true, force: true });
     },
   };
 }
 
 /** Fast, ephemeral database. Use for everything that does not need a real file. */
-export function createHarness(): Harness {
+export function createHarness(): Promise<Harness> {
   return build(':memory:', null);
 }
 
 /** File-backed database. Needed for restart-recovery and backup/restore tests. */
-export function createFileHarness(name = 'core'): Harness {
+export function createFileHarness(name = 'core'): Promise<Harness> {
   const dir = mkdtempSync(path.join(tmpdir(), 'mk-core-'));
   return build(path.join(dir, `${name}.sqlite`), dir);
 }
@@ -87,10 +87,12 @@ export interface ApprovalFixture {
 }
 
 /** A harness with one high-risk email task and an ApprovalService wired to it. */
-export function createApprovalFixture(authorizedDeciders?: readonly string[]): ApprovalFixture {
-  const harness = createHarness();
+export async function createApprovalFixture(
+  authorizedDeciders?: readonly string[],
+): Promise<ApprovalFixture> {
+  const harness = await createHarness();
   const tasks = new TaskService({ client: harness.client, clock: harness.clock, ids: harness.ids });
-  const task = tasks.createTask(
+  const task = await tasks.createTask(
     taskInput({ intent: 'email', risk: 'high', operator: FIXTURE_REQUESTER }) as never,
   );
   const approvals = new ApprovalService({
@@ -107,7 +109,7 @@ export function requestFixtureApproval(
   fixture: ApprovalFixture,
   payload: unknown = FIXTURE_APPROVAL_PAYLOAD,
   requestedBy: string = FIXTURE_REQUESTER,
-): RequestApprovalResult {
+): Promise<RequestApprovalResult> {
   return fixture.approvals.requestApproval({
     taskId: fixture.taskId,
     action: 'email_new_recipient',

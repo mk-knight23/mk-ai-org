@@ -204,7 +204,7 @@ export async function startServer(
       await closed;
       clearTimeout(hardStop);
       await waitForDrain(inFlight, SHUTDOWN_GRACE_MS);
-      services.close();
+      await services.close();
       services.log({ level: 'info', event: 'shutdown_complete' });
     })();
     return shutdownPromise;
@@ -225,7 +225,7 @@ export async function startServer(
  */
 export async function main(): Promise<ServerHandle> {
   const config = loadConfig(process.env);
-  const services = buildServices(config);
+  const services = await buildServices(config);
   const handle = await startServer(services, config.port, '0.0.0.0');
   services.log({
     level: 'info',

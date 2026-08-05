@@ -27,7 +27,7 @@ import {
   runHealthChecks,
 } from './health.ts';
 import type { FetchLike, HealthDeps, HealthEndpoints, HostMetrics } from './health.ts';
-import { createSqliteClient } from './sqlite-client.ts';
+import { createAsyncSqliteClient } from './async-sqlite-client.ts';
 import { manualClock, neverTimer } from './fakes.ts';
 
 const HEALTHY_HOST: HostMetrics = Object.freeze({
@@ -52,7 +52,7 @@ function baseDeps(over: Partial<HealthDeps> = {}): HealthDeps {
     clock: clock.now,
     timer: neverTimer,
     fetch: okFetch().fetch,
-    sql: createSqliteClient(':memory:'),
+    sql: createAsyncSqliteClient(':memory:'),
     hostMetrics: async () => HEALTHY_HOST,
     endpoints: loopbackEndpoints(),
     timeout_ms: 250,
@@ -149,7 +149,7 @@ test('a missing URL makes that component critical and names the missing env var'
   assert.equal(f.urls.length, HTTP_TARGETS.length - 1);
 });
 
-test('an empty or whitespace-only URL is treated as missing, not as a valid base', () => {
+test('an empty or whitespace-only URL is treated as missing, not as a valid base', async () => {
   for (const raw of ['', '   ', '\t\n']) {
     const resolution = resolveEndpoint('litellm', {
       ...loopbackEndpoints(),
@@ -189,7 +189,7 @@ test('a malformed URL is critical and names the env var, and is never probed', a
   );
 });
 
-test('a non-http scheme and an embedded credential are both refused', () => {
+test('a non-http scheme and an embedded credential are both refused', async () => {
   const wrongScheme = resolveEndpoint('n8n', { ...loopbackEndpoints(), n8n: 'ftp://n8n:5678' });
   assert.equal(wrongScheme.ok, false);
   assert.match(wrongScheme.ok ? '' : wrongScheme.reason, /must be http: or https:, got ftp:/);
@@ -226,7 +226,7 @@ test('with NO endpoints at all every HTTP component is critical and nothing is p
   assert.equal(report.components.find((c) => c.name === 'postgres')?.status, 'healthy');
 });
 
-test('a trailing slash on the base URL does not double the separator', () => {
+test('a trailing slash on the base URL does not double the separator', async () => {
   const resolution = resolveEndpoint('litellm', {
     ...loopbackEndpoints(),
     litellm: 'http://gateway.internal:19001///',
@@ -238,7 +238,7 @@ test('a trailing slash on the base URL does not double the separator', () => {
   );
 });
 
-test('loopbackEndpoints derives every port from the frozen SERVICE_PORTS contract', () => {
+test('loopbackEndpoints derives every port from the frozen SERVICE_PORTS contract', async () => {
   const endpoints = loopbackEndpoints('10.0.0.7');
   assert.deepEqual({ ...endpoints }, {
     litellm: `http://10.0.0.7:${SERVICE_PORTS.litellm}`,
@@ -249,7 +249,7 @@ test('loopbackEndpoints derives every port from the frozen SERVICE_PORTS contrac
   assert.equal(Object.isFrozen(endpoints), true);
 });
 
-test('resolveHealthEndpoints reads exactly the env names declared in .env.example', () => {
+test('resolveHealthEndpoints reads exactly the env names declared in .env.example', async () => {
   const env = {
     LITELLM_BASE_URL: 'http://litellm:1',
     N8N_BASE_URL: 'http://n8n:2',
@@ -282,7 +282,7 @@ test('resolveHealthEndpoints reads exactly the env names declared in .env.exampl
   }
 });
 
-test('the litellm probe never uses the billable bare /health path', () => {
+test('the litellm probe never uses the billable bare /health path', async () => {
   // LiteLLM's `/health/liveliness` and `/health/readiness` are unauthenticated and free;
   // bare `/health` requires a key and fires a live call to every configured model.
   const litellm = HTTP_TARGETS.find((t) => t.name === 'litellm');

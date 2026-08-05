@@ -12,7 +12,7 @@
  */
 
 import type { EventEnvelope } from '../contracts/events.ts';
-import type { SqlClient } from '../contracts/sql.ts';
+import type { AsyncSqlClient } from '../contracts/sql.ts';
 import { createEvent, RELIABILITY_ACTORS } from './event.ts';
 import type { Clock } from './timing.ts';
 
@@ -46,8 +46,8 @@ CREATE TABLE IF NOT EXISTS restore_drills (
 );
 `;
 
-export function initBackupStore(sql: SqlClient): void {
-  sql.exec(SCHEMA);
+export async function initBackupStore(sql: AsyncSqlClient): Promise<void> {
+  await sql.exec(SCHEMA);
 }
 
 export interface BackupManifest {
@@ -74,12 +74,12 @@ export interface BackupDeps {
   readonly newId?: () => string;
 }
 
-export function recordBackup(
-  sql: SqlClient,
+export async function recordBackup(
+  sql: AsyncSqlClient,
   manifest: BackupManifest,
   deps: BackupDeps,
-): EventEnvelope<BackupManifest> {
-  sql.run(
+): Promise<EventEnvelope<BackupManifest>> {
+  await sql.run(
     `INSERT INTO backup_manifests (id, target, size_bytes, sha256, taken_at_ms, location)
      VALUES (?,?,?,?,?,?)
      ON CONFLICT(id) DO UPDATE SET size_bytes = excluded.size_bytes, sha256 = excluded.sha256,
@@ -105,12 +105,12 @@ export function recordBackup(
   );
 }
 
-export function recordRestoreDrill(
-  sql: SqlClient,
+export async function recordRestoreDrill(
+  sql: AsyncSqlClient,
   drill: RestoreDrill,
   deps: BackupDeps,
-): EventEnvelope<RestoreDrill> {
-  sql.run(
+): Promise<EventEnvelope<RestoreDrill>> {
+  await sql.run(
     `INSERT INTO restore_drills (id, manifest_id, target, succeeded, rows_verified, detail, tested_at_ms)
      VALUES (?,?,?,?,?,?,?)
      ON CONFLICT(id) DO UPDATE SET succeeded = excluded.succeeded,
@@ -138,23 +138,23 @@ export function recordRestoreDrill(
   );
 }
 
-export function latestBackup(sql: SqlClient, target: string): BackupManifest | undefined {
-  return sql.get<BackupManifest>(
+export async function latestBackup(sql: AsyncSqlClient, target: string): Promise<BackupManifest | undefined> {
+  return await sql.get<BackupManifest>(
     'SELECT * FROM backup_manifests WHERE target = ? ORDER BY taken_at_ms DESC LIMIT 1',
     [target],
   );
 }
 
-export function previousBackup(sql: SqlClient, target: string): BackupManifest | undefined {
-  const rows = sql.all<BackupManifest>(
+export async function previousBackup(sql: AsyncSqlClient, target: string): Promise<BackupManifest | undefined> {
+  const rows = await sql.all<BackupManifest>(
     'SELECT * FROM backup_manifests WHERE target = ? ORDER BY taken_at_ms DESC LIMIT 2',
     [target],
   );
   return rows[1];
 }
 
-export function latestSuccessfulDrill(sql: SqlClient, target: string): RestoreDrill | undefined {
-  return sql.get<RestoreDrill>(
+export async function latestSuccessfulDrill(sql: AsyncSqlClient, target: string): Promise<RestoreDrill | undefined> {
+  return await sql.get<RestoreDrill>(
     'SELECT * FROM restore_drills WHERE target = ? AND succeeded = 1 ORDER BY tested_at_ms DESC LIMIT 1',
     [target],
   );
@@ -171,13 +171,13 @@ export interface BackupVerdict {
  * Verdict order matters: a missing or corrupt-looking backup is reported before
  * staleness, and "untested" is reported last so it never masks a worse problem.
  */
-export function verifyBackupPosture(
-  sql: SqlClient,
+export async function verifyBackupPosture(
+  sql: AsyncSqlClient,
   target: string,
   deps: BackupDeps,
-): BackupVerdict {
+): Promise<BackupVerdict> {
   const now = deps.clock();
-  const latest = latestBackup(sql, target);
+  const latest = await latestBackup(sql, target);
   if (latest === undefined) {
     return Object.freeze({
       verdict: 'missing' as BackupVerdictKind,
@@ -188,7 +188,7 @@ export function verifyBackupPosture(
   }
 
   const ageHours = (now - latest.taken_at_ms) / 3_600_000;
-  const drill = latestSuccessfulDrill(sql, target);
+  const drill = await latestSuccessfulDrill(sql, target);
   const drillAgeDays = drill === undefined ? null : (now - drill.tested_at_ms) / 86_400_000;
 
   if (latest.size_bytes < MIN_PLAUSIBLE_BYTES) {
@@ -207,7 +207,7 @@ export function verifyBackupPosture(
       drill_age_days: drillAgeDays,
     });
   }
-  const prev = previousBackup(sql, target);
+  const prev = await previousBackup(sql, target);
   if (prev !== undefined && prev.size_bytes > 0) {
     const ratio = latest.size_bytes / prev.size_bytes;
     if (ratio < MIN_SIZE_RATIO) {

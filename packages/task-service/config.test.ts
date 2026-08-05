@@ -24,7 +24,7 @@ function env(overrides: Readonly<Record<string, string | undefined>> = {}): Reco
   return { ...testEnv(STATE_DIR), ...overrides };
 }
 
-test('every required name is missing-checked, one at a time', () => {
+test('every required name is missing-checked, one at a time', async () => {
   for (const name of REQUIRED_ENV_NAMES) {
     const bag = env();
     delete bag[name];
@@ -44,7 +44,7 @@ test('every required name is missing-checked, one at a time', () => {
   }
 });
 
-test('TELEGRAM_ALLOWED_USER_IDS must be DEFINED but may be empty', () => {
+test('TELEGRAM_ALLOWED_USER_IDS must be DEFINED but may be empty', async () => {
   for (const name of REQUIRED_DEFINED_ENV_NAMES) {
     const bag = env();
     delete bag[name];
@@ -55,7 +55,7 @@ test('TELEGRAM_ALLOWED_USER_IDS must be DEFINED but may be empty', () => {
   assert.deepEqual(config.authorizedDeciders, []);
 });
 
-test('the service reads only names that already exist in .env.example', () => {
+test('the service reads only names that already exist in .env.example', async () => {
   const example = readFileSync(
     path.join(import.meta.dirname, '..', '..', '.env.example'),
     'utf8',
@@ -72,7 +72,7 @@ test('the service reads only names that already exist in .env.example', () => {
   }
 });
 
-test('a PostgreSQL DATABASE_URL is refused, and the refusal echoes none of the value', () => {
+test('a PostgreSQL DATABASE_URL is refused, and the refusal echoes none of the value', async () => {
   const secretish = ['pa', 'ssw0rd', 'inurl'].join('');
   const url = `postgres://mk_app:${secretish}@db.internal:5432/mk`;
   assert.throws(
@@ -87,7 +87,7 @@ test('a PostgreSQL DATABASE_URL is refused, and the refusal echoes none of the v
   );
 });
 
-test('a sqlite: or file: URL yields the absolute state path', () => {
+test('a sqlite: or file: URL yields the absolute state path', async () => {
   const fromFile = loadConfig(env({ DATABASE_URL: 'file:/var/lib/mk/events/state.sqlite' }));
   assert.equal(fromFile.stateLocation, '/var/lib/mk/events/state.sqlite');
   const fromSqlite = loadConfig(env({ DATABASE_URL: 'sqlite:///var/lib/mk/state.sqlite' }));
@@ -95,13 +95,13 @@ test('a sqlite: or file: URL yields the absolute state path', () => {
   assert.throws(() => loadConfig(env({ DATABASE_URL: 'file:relative/state.sqlite' })), ConfigError);
 });
 
-test('the port comes from the frozen SERVICE_PORTS contract, not from the environment', () => {
+test('the port comes from the frozen SERVICE_PORTS contract, not from the environment', async () => {
   const config = loadConfig(env({ PORT: '9999' }));
   assert.equal(config.port, SERVICE_PORTS.task_service);
   assert.equal(config.port, 8080);
 });
 
-test('policy flags must be exactly true or false', () => {
+test('policy flags must be exactly true or false', async () => {
   for (const name of ['MK_PREMIUM_MODELS_ENABLED', 'MK_EMERGENCY_STOP']) {
     assert.throws(() => loadConfig(env({ [name]: 'yes' })), ConfigError, `${name}=yes must fail`);
     assert.throws(() => loadConfig(env({ [name]: 'TRUE' })), ConfigError, `${name}=TRUE must fail`);
@@ -110,11 +110,11 @@ test('policy flags must be exactly true or false', () => {
   assert.equal(loadConfig(env({ MK_PREMIUM_MODELS_ENABLED: 'true' })).premiumEnabled, true);
 });
 
-test('a too-short shared secret fails startup', () => {
+test('a too-short shared secret fails startup', async () => {
   assert.throws(() => loadConfig(env({ TELEGRAM_WEBHOOK_SECRET: 'short' })), ConfigError);
 });
 
-test('describeConfig is safe to log: no secret, no path, no operator id', () => {
+test('describeConfig is safe to log: no secret, no path, no operator id', async () => {
   const config = loadConfig(env());
   const described = JSON.stringify(describeConfig(config));
   assert.equal(described.includes(TEST_SECRET), false);

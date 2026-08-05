@@ -60,7 +60,7 @@ test('submit creates a task through HTTP and is idempotent per Telegram update',
     assert.equal(first.task_id, second.task_id);
     assert.match(first.message, /queued/);
 
-    const rows = h.services.client.get<{ n: number }>('SELECT COUNT(*) AS n FROM tasks');
+    const rows = await h.services.client.get<{ n: number }>('SELECT COUNT(*) AS n FROM tasks');
     assert.equal(Number(rows?.n), 1);
   });
 });
@@ -133,7 +133,7 @@ test('control applies a decision when it carries real approval evidence', async 
     });
     assert.match(message, /approved/i);
 
-    const stored = h.services.approvals.getApproval(String(body.approval_id));
+    const stored = await h.services.approvals.getApproval(String(body.approval_id));
     assert.ok(stored !== undefined);
     assert.equal(stored.state, 'approved');
     assert.equal(stored.decided_by, TEST_DECIDER);
@@ -178,7 +178,7 @@ test('control refuses a decision whose evidence is wrong, self-issued, or absent
     } as unknown as Parameters<typeof tasks.control>[0]);
     assert.match(noEvidence, /requires its approval id and one-time token/);
 
-    const stored = h.services.approvals.getApproval(approvalId);
+    const stored = await h.services.approvals.getApproval(approvalId);
     assert.ok(stored !== undefined);
     assert.equal(stored.state, 'pending', 'no refused path may decide the approval');
   });

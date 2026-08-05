@@ -22,7 +22,7 @@
 
 import { Buffer } from 'node:buffer';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import type { SqlClient } from '../contracts/sql.ts';
+import type { AsyncSqlClient } from '../contracts/sql.ts';
 import type {
   ApprovalAction,
   ApprovalFailureReason,
@@ -121,7 +121,7 @@ export type ApprovalOutcome =
   | { readonly ok: false; readonly reason: ApprovalFailureReason };
 
 export interface ApprovalServiceDeps {
-  readonly client: SqlClient;
+  readonly client: AsyncSqlClient;
   readonly clock?: Clock;
   readonly ids?: IdSource;
   /** When set, only these ids may decide. Anyone else gets `unauthorized_user`. */
@@ -160,7 +160,7 @@ function rowToApproval(row: Record<string, unknown>): ApprovalRecord {
 }
 
 export class ApprovalService {
-  #client: SqlClient;
+  #client: AsyncSqlClient;
   #clock: Clock;
   #ids: IdSource;
   #authorized: readonly string[] | null;
@@ -172,8 +172,8 @@ export class ApprovalService {
     this.#authorized = deps.authorizedDeciders ?? null;
   }
 
-  getApproval(approvalId: string): ApprovalRecord | undefined {
-    const row = this.#client.get<Record<string, unknown>>(
+  async getApproval(approvalId: string): Promise<ApprovalRecord | undefined> {
+    const row = await this.#client.get<Record<string, unknown>>(
       `SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE id = ?`,
       [approvalId],
     );
@@ -184,7 +184,7 @@ export class ApprovalService {
    * Creates a pending approval and returns the raw token exactly once.
    * Only sha256(token) reaches the database.
    */
-  requestApproval(input: RequestApprovalInput): RequestApprovalResult {
+  async requestApproval(input: RequestApprovalInput): Promise<RequestApprovalResult> {
     const token = mintApprovalToken();
     const tokenHash = hashToken(token);
     const payloadHash = canonicalHash(input.payload);
@@ -192,8 +192,8 @@ export class ApprovalService {
     const expiresAt = addSeconds(createdAt, input.ttlSeconds ?? APPROVAL_TTL_SECONDS);
     const id = this.#ids.next();
 
-    const approval = this.#client.transaction(() => {
-      this.#client.run(
+    const approval = await this.#client.transaction(async () => {
+      await this.#client.run(
         `INSERT INTO approvals (id, task_id, action, description, payload_hash, token_hash, state,
            requested_by, decided_by, reason, created_at, expires_at, decided_at)
          VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL, ?, ?, NULL)`,
@@ -210,7 +210,7 @@ export class ApprovalService {
         ],
       );
 
-      appendEvent(
+      await appendEvent(
         this.#client,
         {
           type: 'approval.requested',
@@ -226,7 +226,7 @@ export class ApprovalService {
         this.#ids,
       );
 
-      const stored = this.getApproval(id);
+      const stored = await this.getApproval(id);
       if (stored === undefined) throw new Error(`approval ${id} vanished immediately after insert`);
       return stored;
     });
@@ -239,14 +239,14 @@ export class ApprovalService {
    * identity checks come after cryptographic ones so a bad token learns nothing
    * about who is allowed to approve.
    */
-  decide(input: DecideInput): ApprovalOutcome {
-    return this.#client.transaction(() => {
-      const approval = this.getApproval(input.approvalId);
+  decide(input: DecideInput): Promise<ApprovalOutcome> {
+    return this.#client.transaction(async (): Promise<ApprovalOutcome> => {
+      const approval = await this.getApproval(input.approvalId);
       if (approval === undefined) return { ok: false, reason: 'not_found' };
       if (approval.state !== 'pending') return { ok: false, reason: 'already_decided' };
 
       if (this.#isExpired(approval)) {
-        this.#markExpired(approval);
+        await this.#markExpired(approval);
         return { ok: false, reason: 'expired' };
       }
 
@@ -269,7 +269,7 @@ export class ApprovalService {
       const decidedAt = this.#clock.now();
       const nextState: ApprovalState = input.decision === 'approve' ? 'approved' : 'rejected';
 
-      const updated = this.#client.run(
+      const updated = await this.#client.run(
         `UPDATE approvals SET state = ?, decided_by = ?, reason = ?, decided_at = ?
            WHERE id = ? AND state = 'pending'`,
         [nextState, input.decidedBy, input.reason ?? null, decidedAt, approval.id],
@@ -277,7 +277,7 @@ export class ApprovalService {
       // Lost the race with a concurrent decider: the token is already spent.
       if (updated.changes !== 1) return { ok: false, reason: 'already_decided' };
 
-      appendEvent(
+      await appendEvent(
         this.#client,
         {
           type: 'approval.decided',
@@ -297,7 +297,7 @@ export class ApprovalService {
         this.#ids,
       );
 
-      const after = this.getApproval(approval.id);
+      const after = await this.getApproval(approval.id);
       if (after === undefined) throw new Error(`approval ${approval.id} vanished during decide`);
       return { ok: true, approval: after };
     });
@@ -307,13 +307,13 @@ export class ApprovalService {
    * Marks an approved approval as consumed at the moment the guarded action runs.
    * A second consume of the same approval fails with `already_decided`.
    */
-  consume(approvalId: string, token: string, payload: unknown): ApprovalOutcome {
-    return this.#client.transaction(() => {
-      const approval = this.getApproval(approvalId);
+  consume(approvalId: string, token: string, payload: unknown): Promise<ApprovalOutcome> {
+    return this.#client.transaction(async (): Promise<ApprovalOutcome> => {
+      const approval = await this.getApproval(approvalId);
       if (approval === undefined) return { ok: false, reason: 'not_found' };
       if (approval.state !== 'approved') return { ok: false, reason: 'already_decided' };
       if (this.#isExpired(approval)) {
-        this.#markExpired(approval);
+        await this.#markExpired(approval);
         return { ok: false, reason: 'expired' };
       }
       if (!digestsMatch(hashToken(token), approval.token_hash)) {
@@ -323,34 +323,36 @@ export class ApprovalService {
         return { ok: false, reason: 'payload_mismatch' };
       }
 
-      const updated = this.#client.run(
+      const updated = await this.#client.run(
         "UPDATE approvals SET state = 'consumed' WHERE id = ? AND state = 'approved'",
         [approvalId],
       );
       if (updated.changes !== 1) return { ok: false, reason: 'already_decided' };
 
-      const after = this.getApproval(approvalId);
+      const after = await this.getApproval(approvalId);
       if (after === undefined) throw new Error(`approval ${approvalId} vanished during consume`);
       return { ok: true, approval: after };
     });
   }
 
   /** Sweeps pending approvals whose TTL has elapsed. Returns how many expired. */
-  expireStale(): number {
+  async expireStale(): Promise<number> {
     const now = this.#clock.now();
-    return this.#client.run(
+    const result = await this.#client.run(
       "UPDATE approvals SET state = 'expired' WHERE state = 'pending' AND expires_at <= ?",
       [now],
-    ).changes;
+    );
+    return result.changes;
   }
 
   #isExpired(approval: ApprovalRecord): boolean {
     return this.#clock.epochMs() >= Date.parse(approval.expires_at);
   }
 
-  #markExpired(approval: ApprovalRecord): void {
-    this.#client.run("UPDATE approvals SET state = 'expired' WHERE id = ? AND state = 'pending'", [
-      approval.id,
-    ]);
+  async #markExpired(approval: ApprovalRecord): Promise<void> {
+    await this.#client.run(
+      "UPDATE approvals SET state = 'expired' WHERE id = ? AND state = 'pending'",
+      [approval.id],
+    );
   }
 }

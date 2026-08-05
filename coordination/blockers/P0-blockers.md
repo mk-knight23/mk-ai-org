@@ -130,7 +130,31 @@ decision about risk appetite, so it is surfaced rather than decided here. Full r
 Note also that the compute price is **partially verified only** — the vendor renders prices
 client-side, so it comes from a secondary source dated 2026-08-02.
 
-## B-10 — The frozen SqlClient contract cannot reach Postgres (caps every data claim to SQLite)
+## B-10 — **NARROWED, not closed.** The service layer is now async; two things remain
+The port is done (D-0012). `packages/core`, `packages/reliability` and `packages/task-service` all
+run on `AsyncSqlClient`, with the full suite green offline against an async SQLite adapter — so the
+*port itself* is verified, which is the half I wrongly called unverifiable when I deferred it.
+
+Two things still stand between this and Postgres:
+1. **`PgClient` has never executed.** `pg` is deliberately not installed; the self-expiring
+   `@ts-expect-error` remains. Real connection handling, transaction semantics under a real server,
+   and `NUMERIC` precision are all unverified.
+2. **`ApprovalLookup.findByTokenHash` in `packages/telegram` is declared synchronous**, so the
+   in-process approval lookup could not be ported. That interface needs to go async before the
+   Telegram layer can sit on a Postgres-backed store.
+
+What the port did prove, with a positive control rather than an assertion: a naive "just add async"
+version **destroys committed data**. Removing the FIFO mutex and the `AsyncLocalStorage` frame made
+an unrelated rollback sweep away an outside committed write — the control produced `+ [] - ['outside']`,
+both rows gone — and made a sibling transaction mistake itself for a nested one
+(`no such savepoint: mk_sp_2`). `await` inside an open transaction yields the event loop, and a
+SQLite transaction belongs to the *connection*, not the caller.
+
+Also found and fixed during the port: **three dropped writes** caused by a code transformer that
+inserted `await` into the comment above a call instead of onto the call. They passed their tests,
+because the SQLite fast path runs synchronously — which is exactly what made them dangerous.
+
+## B-09/B-10 original entry — the frozen SqlClient contract could not reach Postgres
 Found by Team C while building the production adapter, and reported rather than worked around.
 `SqlClient` was frozen with a **synchronous** signature because `node:sqlite` is synchronous.
 `node-postgres` has no synchronous API and cannot have one without blocking the event loop, so the

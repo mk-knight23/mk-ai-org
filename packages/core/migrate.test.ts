@@ -10,67 +10,67 @@ import {
   readSchemaSource,
 } from './migrate.ts';
 import { extractTableNames } from './sql/dialect.ts';
-import { SqliteClient } from './sql/sqlite-client.ts';
+import { AsyncSqliteClient } from './sql/async-sqlite-client.ts';
 
-test('migrate applies the schema once and records the version and checksum', () => {
+test('migrate applies the schema once and records the version and checksum', async () => {
   // Arrange
-  const client = new SqliteClient(':memory:');
+  const client = new AsyncSqliteClient(':memory:');
 
   // Act
-  const result = migrate(client, { dialect: 'sqlite' });
+  const result = await migrate(client, { dialect: 'sqlite' });
 
   // Assert
   assert.equal(result.applied, true);
   assert.equal(result.version, MIGRATION_VERSION);
   assert.equal(result.checksum, sha256Hex(readSchemaSource()));
-  const recorded = appliedMigrations(client);
+  const recorded = await appliedMigrations(client);
   assert.equal(recorded.length, 1);
   assert.equal(recorded[0]?.version, MIGRATION_VERSION);
   assert.equal(recorded[0]?.dialect, 'sqlite');
-  client.close();
+  await client.close();
 });
 
-test('running migrate twice is a no-op and leaves one migration row', () => {
+test('running migrate twice is a no-op and leaves one migration row', async () => {
   // Arrange
-  const client = new SqliteClient(':memory:');
-  migrate(client, { dialect: 'sqlite' });
+  const client = new AsyncSqliteClient(':memory:');
+  await migrate(client, { dialect: 'sqlite' });
 
   // Act
-  const second = migrate(client, { dialect: 'sqlite' });
+  const second = await migrate(client, { dialect: 'sqlite' });
 
   // Assert
   assert.equal(second.applied, false);
-  assert.equal(appliedMigrations(client).length, 1);
-  client.close();
+  assert.equal((await appliedMigrations(client)).length, 1);
+  await client.close();
 });
 
-test('every table declared in schema.sql exists after migrate', () => {
+test('every table declared in schema.sql exists after migrate', async () => {
   // Arrange
-  const client = new SqliteClient(':memory:');
+  const client = new AsyncSqliteClient(':memory:');
 
   // Act
-  migrate(client, { dialect: 'sqlite' });
-  const present = client
-    .all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
-    .map((row) => row.name);
+  await migrate(client, { dialect: 'sqlite' });
+  const present = (
+    await client.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
+  ).map((row) => row.name);
 
   // Assert
   for (const table of extractTableNames(readSchemaSource())) {
     assert.ok(present.includes(table), `migrate did not create "${table}"`);
   }
   assert.ok(present.includes('schema_migrations'));
-  client.close();
+  await client.close();
 });
 
-test('editing an already-applied schema is detected as drift instead of diverging silently', () => {
+test('editing an already-applied schema is detected as drift instead of diverging silently', async () => {
   // Arrange
-  const client = new SqliteClient(':memory:');
-  migrate(client, { dialect: 'sqlite' });
+  const client = new AsyncSqliteClient(':memory:');
+  await migrate(client, { dialect: 'sqlite' });
   const tampered = `${readSchemaSource()}\n-- an unauthorised edit\n`;
 
   // Act / Assert
-  assert.throws(
-    () => migrate(client, { dialect: 'sqlite', ddl: tampered }),
+  await assert.rejects(
+    migrate(client, { dialect: 'sqlite', ddl: tampered }),
     (error: unknown) => {
       assert.ok(error instanceof SchemaDriftError);
       assert.equal(error.version, MIGRATION_VERSION);
@@ -79,7 +79,7 @@ test('editing an already-applied schema is detected as drift instead of divergin
       return true;
     },
   );
-  client.close();
+  await client.close();
 });
 
 test('the postgres dialect path returns the untranslated DDL', () => {
@@ -96,22 +96,22 @@ test('the postgres dialect path returns the untranslated DDL', () => {
   assert.ok(!sqlite.includes('TIMESTAMPTZ'));
 });
 
-test('a failing migration leaves no partially created schema behind', () => {
+test('a failing migration leaves no partially created schema behind', async () => {
   // Arrange
-  const client = new SqliteClient(':memory:');
+  const client = new AsyncSqliteClient(':memory:');
   const broken = `
     CREATE TABLE IF NOT EXISTS good_one (id TEXT PRIMARY KEY);
     CREATE TABLE syntax error here (;
   `;
 
   // Act
-  assert.throws(() => migrate(client, { dialect: 'sqlite', ddl: broken, version: '999_broken' }));
+  await assert.rejects(migrate(client, { dialect: 'sqlite', ddl: broken, version: '999_broken' }));
 
   // Assert
-  const tables = client
-    .all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
-    .map((row) => row.name);
+  const tables = (
+    await client.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
+  ).map((row) => row.name);
   assert.ok(!tables.includes('good_one'), 'the first statement must have been rolled back');
-  assert.equal(appliedMigrations(client).length, 0);
-  client.close();
+  assert.equal((await appliedMigrations(client)).length, 0);
+  await client.close();
 });

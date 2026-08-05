@@ -14,7 +14,7 @@
  * Persistence lives in task-repository.ts; this file is policy only.
  */
 
-import type { SqlClient } from '../contracts/sql.ts';
+import type { AsyncSqlClient } from '../contracts/sql.ts';
 import type { Intent, RiskLevel, TaskRecord, TaskState, Worker } from '../contracts/task.ts';
 import { isLegalTransition } from '../contracts/task.ts';
 import { BUDGET } from '../contracts/budget.ts';
@@ -96,7 +96,7 @@ export interface CostOutcome {
 }
 
 export interface TaskServiceDeps {
-  readonly client: SqlClient;
+  readonly client: AsyncSqlClient;
   readonly clock?: Clock;
   readonly ids?: IdSource;
 }
@@ -111,7 +111,7 @@ interface StateChange {
 }
 
 export class TaskService {
-  #client: SqlClient;
+  #client: AsyncSqlClient;
   #clock: Clock;
   #ids: IdSource;
 
@@ -126,15 +126,15 @@ export class TaskService {
     return Math.min(maxIterations, BUDGET.MAX_AGENT_ITERATIONS);
   }
 
-  getTask(taskId: string): TaskRecord | undefined {
+  getTask(taskId: string): Promise<TaskRecord | undefined> {
     return selectTask(this.#client, taskId);
   }
 
-  findByIdempotencyKey(key: string): TaskRecord | undefined {
+  findByIdempotencyKey(key: string): Promise<TaskRecord | undefined> {
     return selectTaskByIdempotencyKey(this.#client, key);
   }
 
-  listByState(state: TaskState): TaskRecord[] {
+  listByState(state: TaskState): Promise<TaskRecord[]> {
     return selectTasksByState(this.#client, state);
   }
 
@@ -142,15 +142,15 @@ export class TaskService {
    * Idempotent on `idempotency_key`. Calling twice with the same key returns the
    * SAME task and inserts no second row and no second event.
    */
-  createTask(input: CreateTaskInput): TaskRecord {
-    return this.#client.transaction(() => {
-      const existing = this.findByIdempotencyKey(input.idempotency_key);
+  createTask(input: CreateTaskInput): Promise<TaskRecord> {
+    return this.#client.transaction(async () => {
+      const existing = await this.findByIdempotencyKey(input.idempotency_key);
       if (existing !== undefined) return existing;
 
       const now = this.#clock.now();
       const id = this.#ids.next();
 
-      const changes = insertTask(this.#client, {
+      const changes = await insertTask(this.#client, {
         id,
         operator: input.operator,
         source: input.source,
@@ -169,14 +169,14 @@ export class TaskService {
 
       if (changes !== 1) {
         // Another writer won the unique index between our SELECT and INSERT.
-        const raced = this.findByIdempotencyKey(input.idempotency_key);
+        const raced = await this.findByIdempotencyKey(input.idempotency_key);
         if (raced === undefined) {
           throw new Error(`task insert for key "${input.idempotency_key}" changed no rows`);
         }
         return raced;
       }
 
-      appendEvent(
+      await appendEvent(
         this.#client,
         {
           type: 'task.received',
@@ -196,7 +196,7 @@ export class TaskService {
         this.#ids,
       );
 
-      return this.#require(id);
+      return await this.#require(id);
     });
   }
 
@@ -205,17 +205,21 @@ export class TaskService {
    * atomic unit. Returns the reached state, which is `quarantined` when the
    * iteration cap intervened.
    */
-  transition(taskId: string, to: TaskState, options: TransitionOptions): TransitionOutcome {
-    return this.#client.transaction(() => {
-      const current = this.#require(taskId);
+  transition(
+    taskId: string,
+    to: TaskState,
+    options: TransitionOptions,
+  ): Promise<TransitionOutcome> {
+    return this.#client.transaction(async () => {
+      const current = await this.#require(taskId);
       const from = options.expectedFrom ?? current.state;
       if (!isLegalTransition(from, to)) throw new IllegalTransitionError(from, to);
 
       if (to === 'running' && current.iterations >= TaskService.iterationCap(current.max_iterations)) {
-        return this.#quarantineForCap(current, from, options);
+        return await this.#quarantineForCap(current, from, options);
       }
 
-      const task = this.#apply(taskId, from, to, {
+      const task = await this.#apply(taskId, from, to, {
         actor: options.actor,
         reason: options.reason ?? null,
         result: options.result ?? null,
@@ -232,13 +236,13 @@ export class TaskService {
    * Appends a cost row and increments tasks.spent_usd in one transaction, so the
    * materialised total can never disagree with the ledger.
    */
-  recordCost(taskId: string, entry: CostEntry): CostOutcome {
-    return this.#client.transaction(() => {
-      this.#require(taskId);
+  recordCost(taskId: string, entry: CostEntry): Promise<CostOutcome> {
+    return this.#client.transaction(async () => {
+      await this.#require(taskId);
       const ledgerId = this.#ids.next();
       const occurredAt = entry.occurred_at ?? this.#clock.now();
 
-      insertCostRow(this.#client, {
+      await insertCostRow(this.#client, {
         id: ledgerId,
         task_id: taskId,
         alias: entry.alias,
@@ -250,11 +254,11 @@ export class TaskService {
         occurred_at: occurredAt,
       });
 
-      if (incrementSpend(this.#client, taskId, entry.usd, occurredAt) !== 1) {
+      if ((await incrementSpend(this.#client, taskId, entry.usd, occurredAt)) !== 1) {
         throw new TaskNotFoundError(taskId);
       }
 
-      appendEvent(
+      await appendEvent(
         this.#client,
         {
           type: 'cost.recorded',
@@ -275,7 +279,7 @@ export class TaskService {
         this.#ids,
       );
 
-      const after = this.#require(taskId);
+      const after = await this.#require(taskId);
       return { ledger_id: ledgerId, task: after, spent_usd: after.spent_usd };
     });
   }
@@ -284,11 +288,11 @@ export class TaskService {
    * The cap is exhausted. LEGAL_TRANSITIONS has no queued -> quarantined edge, so
    * we walk the two legal edges queued -> failed -> quarantined. Both are audited.
    */
-  #quarantineForCap(
+  async #quarantineForCap(
     current: TaskRecord,
     from: TaskState,
     options: TransitionOptions,
-  ): TransitionOutcome {
+  ): Promise<TransitionOutcome> {
     const cap = TaskService.iterationCap(current.max_iterations);
     const reason = `iteration cap reached: ${current.iterations}/${cap} (BUDGET.MAX_AGENT_ITERATIONS=${BUDGET.MAX_AGENT_ITERATIONS}); refusing to enter running`;
     const suffixed = (suffix: string): string | null =>
@@ -302,8 +306,8 @@ export class TaskService {
       incrementIteration: false,
     };
 
-    this.#apply(current.id, from, 'failed', { ...base, eventKey: suffixed('cap-failed') });
-    const task = this.#apply(current.id, 'failed', 'quarantined', {
+    await this.#apply(current.id, from, 'failed', { ...base, eventKey: suffixed('cap-failed') });
+    const task = await this.#apply(current.id, 'failed', 'quarantined', {
       ...base,
       eventKey: suffixed('cap-quarantined'),
     });
@@ -311,9 +315,14 @@ export class TaskService {
     return { task, from, to: 'quarantined', requested: 'running', quarantined: true, reason };
   }
 
-  #apply(taskId: string, from: TaskState, to: TaskState, change: StateChange): TaskRecord {
+  async #apply(
+    taskId: string,
+    from: TaskState,
+    to: TaskState,
+    change: StateChange,
+  ): Promise<TaskRecord> {
     const now = this.#clock.now();
-    const changes = updateStateConditional(this.#client, {
+    const changes = await updateStateConditional(this.#client, {
       taskId,
       from,
       to,
@@ -324,11 +333,11 @@ export class TaskService {
     });
 
     if (changes !== 1) {
-      throw new TransitionConflictError(taskId, from, selectState(this.#client, taskId));
+      throw new TransitionConflictError(taskId, from, await selectState(this.#client, taskId));
     }
 
-    const ordinal = countTaskEvents(this.#client, taskId);
-    appendEvent(
+    const ordinal = await countTaskEvents(this.#client, taskId);
+    await appendEvent(
       this.#client,
       {
         type: 'task.state_changed',
@@ -347,8 +356,8 @@ export class TaskService {
     return this.#require(taskId);
   }
 
-  #require(taskId: string): TaskRecord {
-    const task = selectTask(this.#client, taskId);
+  async #require(taskId: string): Promise<TaskRecord> {
+    const task = await selectTask(this.#client, taskId);
     if (task === undefined) throw new TaskNotFoundError(taskId);
     return task;
   }

@@ -9,7 +9,7 @@
  *  - superseded (corrected) rows are never returned, but are never destroyed either
  */
 
-import type { SqlClient } from '../contracts/sql.ts';
+import type { AsyncSqlClient } from '../contracts/sql.ts';
 import type { Clock, IdSource } from './clock.ts';
 import { systemClock, uuidSource } from './clock.ts';
 import { MemoryNotFoundError, NotSupportedError } from './errors.ts';
@@ -62,7 +62,7 @@ export interface CorrectMemoryInput {
 }
 
 export interface MemoryServiceDeps {
-  readonly client: SqlClient;
+  readonly client: AsyncSqlClient;
   readonly clock?: Clock;
   readonly ids?: IdSource;
 }
@@ -88,7 +88,7 @@ function rowToMemory(row: Record<string, unknown>): MemoryRecord {
 }
 
 export class MemoryService {
-  #client: SqlClient;
+  #client: AsyncSqlClient;
   #clock: Clock;
   #ids: IdSource;
 
@@ -98,13 +98,13 @@ export class MemoryService {
     this.#ids = deps.ids ?? uuidSource;
   }
 
-  insert(input: InsertMemoryInput): MemoryRecord {
+  async insert(input: InsertMemoryInput): Promise<MemoryRecord> {
     if (!Number.isFinite(input.confidence) || input.confidence < 0 || input.confidence > 1) {
       throw new RangeError(`confidence must be within 0..1, received ${String(input.confidence)}`);
     }
     const id = this.#ids.next();
     const now = this.#clock.now();
-    this.#client.run(
+    await this.#client.run(
       `INSERT INTO memory_records (id, project, content, provenance, confidence, sensitivity,
          created_by, created_at, corrected_at, deleted_at, retention_until, superseded_by, supersedes, version)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL, 1)`,
@@ -124,22 +124,22 @@ export class MemoryService {
   }
 
   /** Raw fetch including history rows. Use retrieve() for anything user-facing. */
-  getById(id: string): MemoryRecord | undefined {
-    const row = this.#client.get<Record<string, unknown>>(
+  async getById(id: string): Promise<MemoryRecord | undefined> {
+    const row = await this.#client.get<Record<string, unknown>>(
       `SELECT ${MEMORY_COLUMNS} FROM memory_records WHERE id = ?`,
       [id],
     );
     return row === undefined ? undefined : rowToMemory(row);
   }
 
-  requireById(id: string): MemoryRecord {
-    const record = this.getById(id);
+  async requireById(id: string): Promise<MemoryRecord> {
+    const record = await this.getById(id);
     if (record === undefined) throw new MemoryNotFoundError(id);
     return record;
   }
 
   /** Scoped retrieval. See the invariants at the top of this file. */
-  retrieve(query: RetrieveMemoryQuery): MemoryRecord[] {
+  async retrieve(query: RetrieveMemoryQuery): Promise<MemoryRecord[]> {
     const now = this.#clock.now();
     const params: unknown[] = [query.project, now];
     let sql = `SELECT ${MEMORY_COLUMNS} FROM memory_records WHERE project = ? AND ${LIVE_PREDICATE}`;
@@ -166,7 +166,8 @@ export class MemoryService {
       params.push(query.limit);
     }
 
-    return this.#client.all<Record<string, unknown>>(sql, params).map(rowToMemory);
+    const rows = await this.#client.all<Record<string, unknown>>(sql, params);
+    return rows.map(rowToMemory);
   }
 
   /**
@@ -206,8 +207,8 @@ export class MemoryService {
    * answer to "is semantic retrieval ready?" is measurable rather than asserted.
    * Currently returns the full live count for every project.
    */
-  countMissingEmbeddings(project: string): number {
-    const row = this.#client.get<{ n: number }>(
+  async countMissingEmbeddings(project: string): Promise<number> {
+    const row = await this.#client.get<{ n: number }>(
       `SELECT COUNT(*) AS n FROM memory_records
         WHERE project = ? AND embedding IS NULL AND ${LIVE_PREDICATE}`,
       [project, this.#clock.now()],
@@ -219,9 +220,12 @@ export class MemoryService {
    * Corrections never overwrite. A new row is inserted at version+1 and the old
    * row is stamped corrected_at + superseded_by, preserving the full chain.
    */
-  correct(id: string, input: CorrectMemoryInput): { previous: MemoryRecord; current: MemoryRecord } {
-    return this.#client.transaction(() => {
-      const previous = this.requireById(id);
+  correct(
+    id: string,
+    input: CorrectMemoryInput,
+  ): Promise<{ previous: MemoryRecord; current: MemoryRecord }> {
+    return this.#client.transaction(async () => {
+      const previous = await this.requireById(id);
       if (previous.corrected_at !== null) {
         throw new Error(
           `memory ${id} was already corrected by ${String(previous.superseded_by)}; correct the current version instead`,
@@ -230,7 +234,7 @@ export class MemoryService {
       const now = this.#clock.now();
       const newId = this.#ids.next();
 
-      this.#client.run(
+      await this.#client.run(
         `INSERT INTO memory_records (id, project, content, provenance, confidence, sensitivity,
            created_by, created_at, corrected_at, deleted_at, retention_until, superseded_by, supersedes, version)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?, ?)`,
@@ -249,7 +253,7 @@ export class MemoryService {
         ],
       );
 
-      const stamped = this.#client.run(
+      const stamped = await this.#client.run(
         'UPDATE memory_records SET corrected_at = ?, superseded_by = ? WHERE id = ? AND corrected_at IS NULL',
         [now, newId, previous.id],
       );
@@ -257,35 +261,38 @@ export class MemoryService {
         throw new Error(`concurrent correction detected on memory ${previous.id}`);
       }
 
-      return { previous: this.requireById(previous.id), current: this.requireById(newId) };
+      return {
+        previous: await this.requireById(previous.id),
+        current: await this.requireById(newId),
+      };
     });
   }
 
   /** Soft delete. The row stays for audit; retrieval will never return it again. */
-  softDelete(id: string): MemoryRecord {
+  async softDelete(id: string): Promise<MemoryRecord> {
     const now = this.#clock.now();
-    const updated = this.#client.run(
+    const updated = await this.#client.run(
       'UPDATE memory_records SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL',
       [now, id],
     );
-    if (updated.changes !== 1 && this.getById(id) === undefined) {
+    if (updated.changes !== 1 && (await this.getById(id)) === undefined) {
       throw new MemoryNotFoundError(id);
     }
     return this.requireById(id);
   }
 
   /** Full version chain for a record, oldest first. History is never destroyed. */
-  history(id: string): MemoryRecord[] {
+  async history(id: string): Promise<MemoryRecord[]> {
     const chain: MemoryRecord[] = [];
-    let cursor: MemoryRecord | undefined = this.requireById(id);
+    let cursor: MemoryRecord | undefined = await this.requireById(id);
     // Walk backwards to the original.
     while (cursor !== undefined && cursor.supersedes !== null) {
-      cursor = this.getById(cursor.supersedes);
+      cursor = await this.getById(cursor.supersedes);
     }
     // Then forwards through the successors.
     while (cursor !== undefined) {
       chain.push(cursor);
-      cursor = cursor.superseded_by === null ? undefined : this.getById(cursor.superseded_by);
+      cursor = cursor.superseded_by === null ? undefined : await this.getById(cursor.superseded_by);
     }
     return chain;
   }

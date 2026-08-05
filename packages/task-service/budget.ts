@@ -13,7 +13,7 @@
  */
 
 import type { BudgetState, BudgetVerdict } from '../contracts/budget.ts';
-import type { SqlClient } from '../contracts/sql.ts';
+import type { AsyncSqlClient } from '../contracts/sql.ts';
 import type { ModelAlias } from '../contracts/models.ts';
 import type { RiskLevel } from '../contracts/task.ts';
 import { preflight } from '../gateway/cost-estimator.ts';
@@ -39,10 +39,10 @@ function startOfUtcMonth(iso: string): string {
   return `${iso.slice(0, 7)}-01T00:00:00.000Z`;
 }
 
-function sumSince(sql: SqlClient, since: string | null): number {
+async function sumSince(sql: AsyncSqlClient, since: string | null): Promise<number> {
   const row = since === null
-    ? sql.get<{ total: number | null }>('SELECT SUM(usd) AS total FROM cost_ledger')
-    : sql.get<{ total: number | null }>(
+    ? await sql.get<{ total: number | null }>('SELECT SUM(usd) AS total FROM cost_ledger')
+    : await sql.get<{ total: number | null }>(
         'SELECT SUM(usd) AS total FROM cost_ledger WHERE occurred_at >= ?',
         [since],
       );
@@ -50,18 +50,18 @@ function sumSince(sql: SqlClient, since: string | null): number {
   return Number.isFinite(total) ? total : 0;
 }
 
-export function readSpendWindows(sql: SqlClient, clock: Clock): SpendWindows {
+export async function readSpendWindows(sql: AsyncSqlClient, clock: Clock): Promise<SpendWindows> {
   const now = clock.now();
   return Object.freeze({
-    day_usd: sumSince(sql, startOfUtcDay(now)),
-    month_usd: sumSince(sql, startOfUtcMonth(now)),
-    total_usd: sumSince(sql, null),
+    day_usd: await sumSince(sql, startOfUtcDay(now)),
+    month_usd: await sumSince(sql, startOfUtcMonth(now)),
+    total_usd: await sumSince(sql, null),
   });
 }
 
-function countExpensiveInFlight(sql: SqlClient): number {
+async function countExpensiveInFlight(sql: AsyncSqlClient): Promise<number> {
   const placeholders = EXPENSIVE_STATES.map(() => '?').join(', ');
-  const row = sql.get<{ n: number }>(
+  const row = await sql.get<{ n: number }>(
     `SELECT COUNT(*) AS n FROM tasks WHERE state IN (${placeholders}) AND risk IN ('high', 'critical')`,
     EXPENSIVE_STATES,
   );
@@ -69,16 +69,16 @@ function countExpensiveInFlight(sql: SqlClient): number {
 }
 
 /** Assembles the frozen BudgetState from durable state only. */
-export function readBudgetState(
-  sql: SqlClient,
+export async function readBudgetState(
+  sql: AsyncSqlClient,
   clock: Clock,
   emergencyStopped: boolean,
-): BudgetState {
-  const windows = readSpendWindows(sql, clock);
+): Promise<BudgetState> {
+  const windows = await readSpendWindows(sql, clock);
   return Object.freeze({
     month_spent_usd: windows.month_usd,
     day_spent_usd: windows.day_usd,
-    running_expensive_jobs: countExpensiveInFlight(sql),
+    running_expensive_jobs: await countExpensiveInFlight(sql),
     emergency_stopped: emergencyStopped,
   });
 }
@@ -186,13 +186,13 @@ export interface CostReport {
 const USD_TOLERANCE = 0.000_001;
 
 /** Cost summary straight from the ledger. Reports the reconciliation, not a claim. */
-export function buildCostReport(
-  sql: SqlClient,
+export async function buildCostReport(
+  sql: AsyncSqlClient,
   clock: Clock,
   limits: Readonly<Record<string, number>>,
-): CostReport {
-  const windows = readSpendWindows(sql, clock);
-  const rows = sql.all<{
+): Promise<CostReport> {
+  const windows = await readSpendWindows(sql, clock);
+  const rows = await sql.all<{
     provider: string;
     usd: number | null;
     calls: number;
@@ -203,8 +203,8 @@ export function buildCostReport(
             SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out
        FROM cost_ledger GROUP BY provider ORDER BY provider`,
   );
-  const countRow = sql.get<{ n: number }>('SELECT COUNT(*) AS n FROM cost_ledger');
-  const tasksRow = sql.get<{ total: number | null }>('SELECT SUM(spent_usd) AS total FROM tasks');
+  const countRow = await sql.get<{ n: number }>('SELECT COUNT(*) AS n FROM cost_ledger');
+  const tasksRow = await sql.get<{ total: number | null }>('SELECT SUM(spent_usd) AS total FROM tasks');
   const tasksTotal = tasksRow === undefined || tasksRow.total === null ? 0 : Number(tasksRow.total);
 
   return Object.freeze({

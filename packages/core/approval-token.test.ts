@@ -28,12 +28,12 @@ import {
 import { sha256Hex } from './canonical-json.ts';
 import { createApprovalFixture, requestFixtureApproval } from './test-support.ts';
 
-test('requestApproval returns a base64url token and stores only its sha256', () => {
+test('requestApproval returns a base64url token and stores only its sha256', async () => {
   // Arrange
-  const fixture = createApprovalFixture();
+  const fixture = await createApprovalFixture();
 
   // Act
-  const { approval, token } = requestFixtureApproval(fixture);
+  const { approval, token } = await requestFixtureApproval(fixture);
 
   // Assert: length and alphabet, never a literal token (D-0008).
   assert.equal(token.length, APPROVAL_TOKEN_CHARS);
@@ -49,15 +49,15 @@ test('requestApproval returns a base64url token and stores only its sha256', () 
   assert.notEqual(approval.token_hash, token);
 
   // The raw token must appear in no column of the stored row.
-  const rawRow = fixture.harness.client.get<Record<string, unknown>>(
+  const rawRow = await fixture.harness.client.get<Record<string, unknown>>(
     'SELECT * FROM approvals WHERE id = ?',
     [approval.id],
   );
   assert.ok(!Object.values(rawRow ?? {}).some((value) => value === token));
-  fixture.harness.dispose();
+  await fixture.harness.dispose();
 });
 
-test('a minted token fits a Telegram callback payload, and a hex token would not', () => {
+test('a minted token fits a Telegram callback payload, and a hex token would not', async () => {
   // Arrange: the real invariant is prefix + token <= the transport limit. Derived from
   // the limit rather than hard-coded to 43, per D-0008.
   const token = mintApprovalToken();
@@ -86,7 +86,7 @@ test('a minted token fits a Telegram callback payload, and a hex token would not
   );
 });
 
-test('base64url encoding preserves the full 32 bytes of entropy and is not a truncation', () => {
+test('base64url encoding preserves the full 32 bytes of entropy and is not a truncation', async () => {
   // Arrange
   const token = mintApprovalToken();
 
@@ -99,7 +99,7 @@ test('base64url encoding preserves the full 32 bytes of entropy and is not a tru
   assert.ok(token.length < TOKEN_BYTES * 2, 'base64url must be shorter than hex');
 });
 
-test('minted tokens are unique across many draws', () => {
+test('minted tokens are unique across many draws', async () => {
   // Arrange / Act
   const draws = new Set(Array.from({ length: 500 }, () => mintApprovalToken()));
 
@@ -107,7 +107,7 @@ test('minted tokens are unique across many draws', () => {
   assert.equal(draws.size, 500);
 });
 
-test('isWellFormedApprovalToken rejects hex, padded, wrong-length and wrong-alphabet tokens', () => {
+test('isWellFormedApprovalToken rejects hex, padded, wrong-length and wrong-alphabet tokens', async () => {
   // Act / Assert
   assert.equal(isWellFormedApprovalToken(mintApprovalToken()), true);
   assert.equal(isWellFormedApprovalToken(randomBytes(TOKEN_BYTES).toString('hex')), false);
@@ -117,16 +117,16 @@ test('isWellFormedApprovalToken rejects hex, padded, wrong-length and wrong-alph
   assert.equal(isWellFormedApprovalToken(''), false);
 });
 
-test('the token_hash column still stores a 64-character sha256 hex digest, not the token', () => {
+test('the token_hash column still stores a 64-character sha256 hex digest, not the token', async () => {
   // Arrange: token_hash and payload_hash carry CHECK (length(...) = 64). Those constrain
   // the HASH, which is sha256 hex and therefore 64 characters whatever the token encoding
   // is. This test pins that, because it is the one place the encoding change could have
   // silently broken persistence.
-  const fixture = createApprovalFixture();
+  const fixture = await createApprovalFixture();
 
   // Act
-  const { approval, token } = requestFixtureApproval(fixture);
-  const row = fixture.harness.client.get<{ token_hash: string; payload_hash: string }>(
+  const { approval, token } = await requestFixtureApproval(fixture);
+  const row = await fixture.harness.client.get<{ token_hash: string; payload_hash: string }>(
     'SELECT token_hash, payload_hash FROM approvals WHERE id = ?',
     [approval.id],
   );
@@ -136,19 +136,18 @@ test('the token_hash column still stores a 64-character sha256 hex digest, not t
   assert.equal(row?.token_hash.length, 64, 'the stored hash must remain 64 characters');
   assert.equal(row?.payload_hash.length, 64);
   assert.match(row?.token_hash ?? '', /^[0-9a-f]{64}$/);
-  fixture.harness.dispose();
+  await fixture.harness.dispose();
 });
 
-test('the token_hash CHECK constraint rejects a raw token written into the hash column', () => {
+test('the token_hash CHECK constraint rejects a raw token written into the hash column', async () => {
   // Arrange: proves the 64-character constraint is live and would catch anyone storing
   // the 43-character token where the hash belongs.
-  const fixture = createApprovalFixture();
+  const fixture = await createApprovalFixture();
   const token = mintApprovalToken();
 
   // Act / Assert
-  assert.throws(
-    () =>
-      fixture.harness.client.run(
+  await assert.rejects(
+    fixture.harness.client.run(
         `INSERT INTO approvals (id, task_id, action, description, payload_hash, token_hash, state,
            requested_by, decided_by, reason, created_at, expires_at, decided_at)
          VALUES ('a2', ?, 'payment', 'd', ?, ?, 'pending', 'user-1', NULL, NULL, '2026-08-04', '2026-08-04', NULL)`,
@@ -156,10 +155,10 @@ test('the token_hash CHECK constraint rejects a raw token written into the hash 
       ),
     /CHECK constraint failed/,
   );
-  fixture.harness.dispose();
+  await fixture.harness.dispose();
 });
 
-test('digestsMatch compares equal-length digests and rejects mismatched lengths', () => {
+test('digestsMatch compares equal-length digests and rejects mismatched lengths', async () => {
   // Act / Assert
   assert.equal(digestsMatch(sha256Hex('a'), sha256Hex('a')), true);
   assert.equal(digestsMatch(sha256Hex('a'), sha256Hex('b')), false);

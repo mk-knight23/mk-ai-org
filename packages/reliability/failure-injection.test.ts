@@ -12,8 +12,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { EventEnvelope } from '../contracts/events.ts';
-import type { SqlClient } from '../contracts/sql.ts';
-import { createSqliteClient } from './sqlite-client.ts';
+import type { AsyncSqlClient } from '../contracts/sql.ts';
+import { createAsyncSqliteClient } from './async-sqlite-client.ts';
 import { createBreaker, isCircuitOpenError } from './circuit-breaker.ts';
 import type { BreakerConfig } from './circuit-breaker.ts';
 import { runWithRetry } from './retry.ts';
@@ -62,9 +62,9 @@ function taskEvent(key: string): EventEnvelope<{ goal: string }> {
   });
 }
 
-test('provider outage: retry, breaker opens, dead letter, then recovery', (t) => {
-  const sql: SqlClient = createSqliteClient(':memory:');
-  initDeadLetterStore(sql);
+test('provider outage: retry, breaker opens, dead letter, then recovery', async (t) => {
+  const sql: AsyncSqlClient = createAsyncSqliteClient(':memory:');
+  await initDeadLetterStore(sql);
   t.after(() => sql.close());
 
   const clock = manualClock(0);
@@ -106,19 +106,19 @@ test('provider outage: retry, breaker opens, dead letter, then recovery', (t) =>
     assert.equal(providerCalls, 3, 'the open breaker shielded the dead provider');
 
     // 3. Final failure is dead-lettered with the full context.
-    const dl = enqueueDeadLetter(
+    const dl = await enqueueDeadLetter(
       sql,
       { event: taskEvent('outage-1'), attempts: first.attempts, reason: first.reason },
       deps,
     );
     assert.equal(dl.created, true);
     assert.equal(dl.row.attempts, 3);
-    assert.equal(listDeadLetters(sql, { status: 'dead' }).length, 1);
+    assert.equal((await listDeadLetters(sql, { status: 'dead' })).length, 1);
 
     // 4. Provider recovers; after the cooldown the breaker probes and closes.
     providerUp = true;
     clock.advance(BREAKER_CFG.cooldown_ms);
-    const replay = requeueDeadLetter(sql, dl.row.id, deps);
+    const replay = await requeueDeadLetter(sql, dl.row.id, deps);
     assert.equal(replay.requeued, true);
     assert.deepEqual(replay.replay?.payload, { goal: 'summarise three articles' });
 
@@ -133,9 +133,9 @@ test('provider outage: retry, breaker opens, dead letter, then recovery', (t) =>
   })();
 });
 
-test('duplicate event delivery causes exactly one side effect', (t) => {
-  const sql = createSqliteClient(':memory:');
-  initDeadLetterStore(sql);
+test('duplicate event delivery causes exactly one side effect', async (t) => {
+  const sql = createAsyncSqliteClient(':memory:');
+  await initDeadLetterStore(sql);
   t.after(() => sql.close());
 
   const clock = manualClock(0);
@@ -146,7 +146,7 @@ test('duplicate event delivery causes exactly one side effect', (t) => {
   for (let i = 0; i < 5; i += 1) {
     clock.advance(250);
     results.push(
-      enqueueDeadLetter(
+      await enqueueDeadLetter(
         sql,
         { event: taskEvent('bus-redelivery'), attempts: 3, reason: 'worker timeout' },
         deps,
@@ -156,14 +156,14 @@ test('duplicate event delivery causes exactly one side effect', (t) => {
 
   assert.equal(results.filter((r) => r.created).length, 1, 'exactly one dead letter created');
   assert.equal(results.filter((r) => !r.created).length, 4);
-  assert.equal(listDeadLetters(sql).length, 1);
+  assert.equal((await listDeadLetters(sql)).length, 1);
   const ids = new Set(results.map((r) => r.row.id));
   assert.equal(ids.size, 1, 'all five deliveries resolved to the same row');
 });
 
 test('a critical component escalates when bounded restarts do not fix it', async (t) => {
   const clock = manualClock(0);
-  const sql = createSqliteClient(':memory:');
+  const sql = createAsyncSqliteClient(':memory:');
   t.after(() => sql.close());
 
   // n8n is refusing connections.
@@ -211,13 +211,13 @@ test('a critical component escalates when bounded restarts do not fix it', async
   assert.equal(outcome.event?.type, 'incident.opened');
 });
 
-test('a stopped system refuses spending work but still answers status', (t) => {
-  const sql = createSqliteClient(':memory:');
-  initEmergencyStop(sql);
+test('a stopped system refuses spending work but still answers status', async (t) => {
+  const sql = createAsyncSqliteClient(':memory:');
+  await initEmergencyStop(sql);
   t.after(() => sql.close());
 
   const clock = manualClock(0);
-  engageEmergencyStop(
+  await engageEmergencyStop(
     sql,
     {
       actor: 'reliability.budget-guard',
@@ -228,7 +228,7 @@ test('a stopped system refuses spending work but still answers status', (t) => {
   );
 
   // Intake gate and budget guard agree: no new spend.
-  assert.equal(admitIntake(sql, { read_only: false, description: 'research' }).admitted, false);
+  assert.equal((await admitIntake(sql, { read_only: false, description: 'research' })).admitted, false);
   const spendVerdict = evaluateBudget(
     {
       month_spent_usd: 15,
@@ -249,7 +249,7 @@ test('a stopped system refuses spending work but still answers status', (t) => {
   assert.equal(spendVerdict.decision, 'block');
 
   // Status still works through both gates.
-  assert.equal(admitIntake(sql, { read_only: true, description: '/status' }).admitted, true);
+  assert.equal((await admitIntake(sql, { read_only: true, description: '/status' })).admitted, true);
   assert.equal(
     evaluateBudget(
       { month_spent_usd: 15, day_spent_usd: 1, running_expensive_jobs: 0, emergency_stopped: true },

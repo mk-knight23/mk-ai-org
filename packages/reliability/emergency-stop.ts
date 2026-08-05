@@ -9,7 +9,7 @@
 
 import type { EventEnvelope } from '../contracts/events.ts';
 import type { RiskLevel, TaskState } from '../contracts/task.ts';
-import type { SqlClient } from '../contracts/sql.ts';
+import type { AsyncSqlClient } from '../contracts/sql.ts';
 import { createEvent, RELIABILITY_ACTORS } from './event.ts';
 import type { Clock } from './timing.ts';
 
@@ -47,8 +47,8 @@ CREATE TABLE IF NOT EXISTS cancellation_marks (
 );
 `;
 
-export function initEmergencyStop(sql: SqlClient): void {
-  sql.exec(SCHEMA);
+export async function initEmergencyStop(sql: AsyncSqlClient): Promise<void> {
+  await sql.exec(SCHEMA);
 }
 
 export interface StopFlag {
@@ -65,8 +65,8 @@ const NOT_STOPPED: StopFlag = Object.freeze({
   updated_at: null,
 });
 
-export function readStopFlag(sql: SqlClient): StopFlag {
-  const row = sql.get<{ value: string; actor: string; reason: string; updated_at: string }>(
+export async function readStopFlag(sql: AsyncSqlClient): Promise<StopFlag> {
+  const row = await sql.get<{ value: string; actor: string; reason: string; updated_at: string }>(
     'SELECT value, actor, reason, updated_at FROM system_flags WHERE key = ?',
     [STOP_FLAG_KEY],
   );
@@ -79,8 +79,8 @@ export function readStopFlag(sql: SqlClient): StopFlag {
   });
 }
 
-export function isStopped(sql: SqlClient): boolean {
-  return readStopFlag(sql).stopped;
+export async function isStopped(sql: AsyncSqlClient): Promise<boolean> {
+  return (await readStopFlag(sql)).stopped;
 }
 
 export interface InFlightTask {
@@ -114,14 +114,14 @@ export interface StopResult {
   }>;
 }
 
-function writeFlag(
-  sql: SqlClient,
+async function writeFlag(
+  sql: AsyncSqlClient,
   value: 'on' | 'off',
   actor: string,
   reason: string,
   ts: string,
-): void {
-  sql.run(
+): Promise<void> {
+  await sql.run(
     `INSERT INTO system_flags (key, value, actor, reason, updated_at)
      VALUES (?,?,?,?,?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, actor = excluded.actor,
@@ -140,21 +140,21 @@ export interface EngageInput {
   readonly in_flight?: readonly InFlightTask[];
 }
 
-export function engageEmergencyStop(
-  sql: SqlClient,
+export async function engageEmergencyStop(
+  sql: AsyncSqlClient,
   input: EngageInput,
   deps: StopDeps,
-): StopResult {
+): Promise<StopResult> {
   const ts = new Date(deps.clock()).toISOString();
   const inFlight = input.in_flight ?? [];
 
-  const marked = sql.transaction(() => {
-    const before = readStopFlag(sql);
-    writeFlag(sql, 'on', input.actor, input.reason, ts);
+  const marked = await sql.transaction(async () => {
+    const before = await readStopFlag(sql);
+    await writeFlag(sql, 'on', input.actor, input.reason, ts);
     const ids: string[] = [];
     for (const task of inFlight) {
       if (!shouldMarkForCancellation(task)) continue;
-      sql.run(
+      await sql.run(
         `INSERT INTO cancellation_marks (task_id, risk, task_state, status, reason, marked_at)
          VALUES (?,?,?,?,?,?)
          ON CONFLICT(task_id) DO UPDATE SET status = excluded.status, reason = excluded.reason,
@@ -186,7 +186,7 @@ export function engageEmergencyStop(
 
   return Object.freeze({
     already_stopped: marked.already,
-    flag: readStopFlag(sql),
+    flag: await readStopFlag(sql),
     marked_for_cancellation: Object.freeze([...marked.ids]),
     event,
   });
@@ -205,21 +205,21 @@ export interface ResumeInput {
 }
 
 /** Controlled resume: clears the flag, releases cancellation marks, emits emergency.resume. */
-export function resumeFromEmergencyStop(
-  sql: SqlClient,
+export async function resumeFromEmergencyStop(
+  sql: AsyncSqlClient,
   input: ResumeInput,
   deps: StopDeps,
-): ResumeResult {
+): Promise<ResumeResult> {
   const ts = new Date(deps.clock()).toISOString();
 
-  const outcome = sql.transaction(() => {
-    const before = readStopFlag(sql);
-    writeFlag(sql, 'off', input.actor, input.reason, ts);
-    const marks = sql.all<{ task_id: string }>(
+  const outcome = await sql.transaction(async () => {
+    const before = await readStopFlag(sql);
+    await writeFlag(sql, 'off', input.actor, input.reason, ts);
+    const marks = await sql.all<{ task_id: string }>(
       'SELECT task_id FROM cancellation_marks WHERE status = ?',
       ['marked'],
     );
-    sql.run('UPDATE cancellation_marks SET status = ?, marked_at = ? WHERE status = ?', [
+    await sql.run('UPDATE cancellation_marks SET status = ?, marked_at = ? WHERE status = ?', [
       'released',
       ts,
       'marked',
@@ -240,23 +240,23 @@ export function resumeFromEmergencyStop(
 
   return Object.freeze({
     resumed: outcome.wasStopped,
-    flag: readStopFlag(sql),
+    flag: await readStopFlag(sql),
     released: Object.freeze([...outcome.released]),
     event,
   });
 }
 
-export function listCancellationMarks(
-  sql: SqlClient,
+export async function listCancellationMarks(
+  sql: AsyncSqlClient,
   status?: CancellationStatus,
-): CancellationMark[] {
+): Promise<CancellationMark[]> {
   if (status !== undefined) {
-    return sql.all<CancellationMark>(
+    return await sql.all<CancellationMark>(
       'SELECT * FROM cancellation_marks WHERE status = ? ORDER BY task_id ASC',
       [status],
     );
   }
-  return sql.all<CancellationMark>('SELECT * FROM cancellation_marks ORDER BY task_id ASC');
+  return await sql.all<CancellationMark>('SELECT * FROM cancellation_marks ORDER BY task_id ASC');
 }
 
 export interface IntakeDecision {
@@ -268,11 +268,11 @@ export interface IntakeDecision {
  * Gate for new work. Read-only requests (status, health, budget report) are always
  * admitted so the operator can inspect the system that just refused them.
  */
-export function admitIntake(
-  sql: SqlClient,
+export async function admitIntake(
+  sql: AsyncSqlClient,
   request: { readonly read_only: boolean; readonly description: string },
-): IntakeDecision {
-  const flag = readStopFlag(sql);
+): Promise<IntakeDecision> {
+  const flag = await readStopFlag(sql);
   if (!flag.stopped) {
     return Object.freeze({ admitted: true, reason: 'intake open' });
   }

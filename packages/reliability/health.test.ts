@@ -21,7 +21,7 @@ import {
   SLOW_RESPONSE_WARN_MS,
 } from './health.ts';
 import type { FetchLike, HealthDeps, HostMetrics } from './health.ts';
-import { createSqliteClient } from './sqlite-client.ts';
+import { createAsyncSqliteClient } from './async-sqlite-client.ts';
 import { immediateTimer, manualClock, neverTimer, sequentialIds } from './fakes.ts';
 import { hang } from './timing.ts';
 
@@ -42,7 +42,7 @@ function okFetch(): { readonly fetch: FetchLike; readonly urls: readonly string[
 
 function baseDeps(over: Partial<HealthDeps> = {}): HealthDeps {
   const clock = manualClock(1_700_000_000_000);
-  const sql = createSqliteClient(':memory:');
+  const sql = createAsyncSqliteClient(':memory:');
   return {
     clock: clock.now,
     timer: neverTimer,
@@ -55,7 +55,7 @@ function baseDeps(over: Partial<HealthDeps> = {}): HealthDeps {
   };
 }
 
-test('threshold classification uses the named constants', () => {
+test('threshold classification uses the named constants', async () => {
   assert.equal(classifyThreshold(DISK_WARN_PCT - 1, DISK_WARN_PCT, DISK_CRITICAL_PCT), 'healthy');
   assert.equal(classifyThreshold(DISK_WARN_PCT, DISK_WARN_PCT, DISK_CRITICAL_PCT), 'degraded');
   assert.equal(classifyThreshold(DISK_CRITICAL_PCT, DISK_WARN_PCT, DISK_CRITICAL_PCT), 'critical');
@@ -63,7 +63,7 @@ test('threshold classification uses the named constants', () => {
   assert.equal(classifyThreshold(QUEUE_DEPTH_WARN, QUEUE_DEPTH_WARN, QUEUE_DEPTH_CRITICAL), 'degraded');
 });
 
-test('aggregate is critical-dominant then degraded-dominant', () => {
+test('aggregate is critical-dominant then degraded-dominant', async () => {
   const c = (status: 'healthy' | 'degraded' | 'critical') =>
     ({ name: 'disk' as const, status, detail: '', latency_ms: 0, measured_value: null });
   assert.equal(aggregate([c('healthy'), c('healthy')]), 'healthy');
@@ -204,12 +204,12 @@ test('host thresholds drive degraded and critical states', async (t) => {
   assert.deepEqual([...r2.unhealthy], ['disk', 'ram', 'queue-depth']);
 });
 
-test('postgres check fails closed when no SqlClient is supplied', async () => {
+test('postgres check fails closed when no AsyncSqlClient is supplied', async () => {
   const deps = baseDeps({ sql: null });
   const report = await runHealthChecks(deps);
   const pg = report.components.find((c) => c.name === 'postgres');
   assert.equal(pg?.status, 'critical');
-  assert.equal(pg?.detail, 'no SqlClient supplied to the probe');
+  assert.equal(pg?.detail, 'no AsyncSqlClient supplied to the probe');
 });
 
 test('postgres check passes against a real SELECT 1', async (t) => {

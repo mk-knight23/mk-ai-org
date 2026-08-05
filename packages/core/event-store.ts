@@ -7,7 +7,7 @@
  *     wrap this in the SAME transaction as the state change it describes.
  */
 
-import type { SqlClient } from '../contracts/sql.ts';
+import type { AsyncSqlClient } from '../contracts/sql.ts';
 import type { AuditRecord, EventEnvelope, EventType } from '../contracts/events.ts';
 import type { Clock, IdSource } from './clock.ts';
 
@@ -45,17 +45,17 @@ const INSERT_AUDIT = `
  * Appends one event and its audit row. Returns `inserted: false` and the
  * previously stored envelope when the key has already been seen.
  */
-export function appendEvent(
-  client: SqlClient,
+export async function appendEvent(
+  client: AsyncSqlClient,
   input: AppendEventInput,
   clock: Clock,
   ids: IdSource,
-): AppendEventResult {
+): Promise<AppendEventResult> {
   const occurredAt = input.occurred_at ?? clock.now();
   const eventId = ids.next();
   const payloadJson = JSON.stringify(input.payload ?? {});
 
-  const result = client.run(INSERT_EVENT, [
+  const result = await client.run(INSERT_EVENT, [
     eventId,
     input.type,
     input.idempotency_key,
@@ -66,7 +66,7 @@ export function appendEvent(
   ]);
 
   if (result.changes !== 1) {
-    const existing = getEventByIdempotencyKey(client, input.idempotency_key);
+    const existing = await getEventByIdempotencyKey(client, input.idempotency_key);
     if (existing === undefined) {
       // Insert reported no change yet no row exists: treat as a hard failure
       // rather than silently pretending the event was recorded.
@@ -77,7 +77,7 @@ export function appendEvent(
     return { inserted: false, event: existing };
   }
 
-  client.run(INSERT_AUDIT, [
+  await client.run(INSERT_AUDIT, [
     ids.next(),
     eventId,
     input.type,
@@ -123,37 +123,42 @@ function rowToEnvelope(row: EventRow): EventEnvelope {
   };
 }
 
-export function getEventByIdempotencyKey(
-  client: SqlClient,
+export async function getEventByIdempotencyKey(
+  client: AsyncSqlClient,
   idempotencyKey: string,
-): EventEnvelope | undefined {
-  const row = client.get<EventRow>(
+): Promise<EventEnvelope | undefined> {
+  const row = await client.get<EventRow>(
     'SELECT id, type, idempotency_key, task_id, actor, occurred_at, payload FROM task_events WHERE idempotency_key = ?',
     [idempotencyKey],
   );
   return row === undefined ? undefined : rowToEnvelope(row);
 }
 
-export function listEventsForTask(client: SqlClient, taskId: string): EventEnvelope[] {
-  return client
-    .all<EventRow>(
-      'SELECT id, type, idempotency_key, task_id, actor, occurred_at, payload FROM task_events WHERE task_id = ? ORDER BY occurred_at, id',
-      [taskId],
-    )
-    .map(rowToEnvelope);
+export async function listEventsForTask(
+  client: AsyncSqlClient,
+  taskId: string,
+): Promise<EventEnvelope[]> {
+  const rows = await client.all<EventRow>(
+    'SELECT id, type, idempotency_key, task_id, actor, occurred_at, payload FROM task_events WHERE task_id = ? ORDER BY occurred_at, id',
+    [taskId],
+  );
+  return rows.map(rowToEnvelope);
 }
 
-export function listAuditForTask(client: SqlClient, taskId: string): AuditRecord[] {
+export async function listAuditForTask(
+  client: AsyncSqlClient,
+  taskId: string,
+): Promise<AuditRecord[]> {
   return client.all<AuditRecord>(
     'SELECT id, event_id, type, task_id, actor, summary, created_at FROM audit_log WHERE task_id = ? ORDER BY created_at, id',
     [taskId],
   );
 }
 
-export function countRows(client: SqlClient, table: string): number {
+export async function countRows(client: AsyncSqlClient, table: string): Promise<number> {
   if (!/^[a-z_][a-z0-9_]*$/.test(table)) {
     throw new Error(`refusing to count rows for unsafe table name "${table}"`);
   }
-  const row = client.get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`);
+  const row = await client.get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`);
   return row === undefined ? 0 : Number(row.n);
 }

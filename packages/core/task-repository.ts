@@ -4,7 +4,7 @@
  * should invoke updateStateConditional().
  */
 
-import type { SqlClient } from '../contracts/sql.ts';
+import type { AsyncSqlClient } from '../contracts/sql.ts';
 import type { Intent, RiskLevel, TaskRecord, TaskState, Worker } from '../contracts/task.ts';
 
 export type TaskSource = TaskRecord['source'];
@@ -54,36 +54,44 @@ export function rowToTask(row: Record<string, unknown>): TaskRecord {
   };
 }
 
-export function selectTask(client: SqlClient, taskId: string): TaskRecord | undefined {
-  const row = client.get<Record<string, unknown>>(
+export async function selectTask(
+  client: AsyncSqlClient,
+  taskId: string,
+): Promise<TaskRecord | undefined> {
+  const row = await client.get<Record<string, unknown>>(
     `SELECT ${TASK_COLUMNS} FROM tasks WHERE id = ?`,
     [taskId],
   );
   return row === undefined ? undefined : rowToTask(row);
 }
 
-export function selectTaskByIdempotencyKey(
-  client: SqlClient,
+export async function selectTaskByIdempotencyKey(
+  client: AsyncSqlClient,
   key: string,
-): TaskRecord | undefined {
-  const row = client.get<Record<string, unknown>>(
+): Promise<TaskRecord | undefined> {
+  const row = await client.get<Record<string, unknown>>(
     `SELECT ${TASK_COLUMNS} FROM tasks WHERE idempotency_key = ?`,
     [key],
   );
   return row === undefined ? undefined : rowToTask(row);
 }
 
-export function selectTasksByState(client: SqlClient, state: TaskState): TaskRecord[] {
-  return client
-    .all<Record<string, unknown>>(
-      `SELECT ${TASK_COLUMNS} FROM tasks WHERE state = ? ORDER BY created_at, id`,
-      [state],
-    )
-    .map(rowToTask);
+export async function selectTasksByState(
+  client: AsyncSqlClient,
+  state: TaskState,
+): Promise<TaskRecord[]> {
+  const rows = await client.all<Record<string, unknown>>(
+    `SELECT ${TASK_COLUMNS} FROM tasks WHERE state = ? ORDER BY created_at, id`,
+    [state],
+  );
+  return rows.map(rowToTask);
 }
 
-export function selectState(client: SqlClient, taskId: string): string | null {
-  const row = client.get<{ state: string }>('SELECT state FROM tasks WHERE id = ?', [taskId]);
+export async function selectState(
+  client: AsyncSqlClient,
+  taskId: string,
+): Promise<string | null> {
+  const row = await client.get<{ state: string }>('SELECT state FROM tasks WHERE id = ?', [taskId]);
   return row === undefined ? null : row.state;
 }
 
@@ -105,8 +113,8 @@ export interface NewTaskRow {
 }
 
 /** Returns 1 when the row was inserted, 0 when the idempotency key already existed. */
-export function insertTask(client: SqlClient, row: NewTaskRow): number {
-  return client.run(INSERT_TASK, [
+export async function insertTask(client: AsyncSqlClient, row: NewTaskRow): Promise<number> {
+  const result = await client.run(INSERT_TASK, [
     row.id,
     row.operator,
     row.source,
@@ -127,7 +135,8 @@ export function insertTask(client: SqlClient, row: NewTaskRow): number {
     row.created_at,
     row.created_at,
     row.idempotency_key,
-  ]).changes;
+  ]);
+  return result.changes;
 }
 
 export interface ConditionalStateUpdate {
@@ -145,8 +154,11 @@ export interface ConditionalStateUpdate {
  * state, so exactly one of two competing writers can match a row. Returns the
  * number of rows changed; the caller MUST treat anything other than 1 as a conflict.
  */
-export function updateStateConditional(client: SqlClient, update: ConditionalStateUpdate): number {
-  return client.run(
+export async function updateStateConditional(
+  client: AsyncSqlClient,
+  update: ConditionalStateUpdate,
+): Promise<number> {
+  const result = await client.run(
     `UPDATE tasks
         SET state = ?,
             updated_at = ?,
@@ -163,11 +175,12 @@ export function updateStateConditional(client: SqlClient, update: ConditionalSta
       update.taskId,
       update.from,
     ],
-  ).changes;
+  );
+  return result.changes;
 }
 
-export function insertCostRow(
-  client: SqlClient,
+export async function insertCostRow(
+  client: AsyncSqlClient,
   row: {
     id: string;
     task_id: string;
@@ -179,8 +192,8 @@ export function insertCostRow(
     usd: number;
     occurred_at: string;
   },
-): void {
-  client.run(
+): Promise<void> {
+  await client.run(
     `INSERT INTO cost_ledger (id, task_id, alias, real_model, provider, tokens_in, tokens_out, usd, occurred_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
@@ -198,21 +211,21 @@ export function insertCostRow(
 }
 
 /** Returns 1 on success. Anything else means the task disappeared. */
-export function incrementSpend(
-  client: SqlClient,
+export async function incrementSpend(
+  client: AsyncSqlClient,
   taskId: string,
   usd: number,
   updatedAt: string,
-): number {
-  return client.run('UPDATE tasks SET spent_usd = spent_usd + ?, updated_at = ? WHERE id = ?', [
-    usd,
-    updatedAt,
-    taskId,
-  ]).changes;
+): Promise<number> {
+  const result = await client.run(
+    'UPDATE tasks SET spent_usd = spent_usd + ?, updated_at = ? WHERE id = ?',
+    [usd, updatedAt, taskId],
+  );
+  return result.changes;
 }
 
-export function countTaskEvents(client: SqlClient, taskId: string): number {
-  const row = client.get<{ n: number }>(
+export async function countTaskEvents(client: AsyncSqlClient, taskId: string): Promise<number> {
+  const row = await client.get<{ n: number }>(
     'SELECT COUNT(*) AS n FROM task_events WHERE task_id = ?',
     [taskId],
   );

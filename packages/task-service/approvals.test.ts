@@ -69,7 +69,7 @@ test('the requester cannot decide their own approval', async () => {
     assert.equal(response.status, 403);
     assert.equal(((await response.json()) as Record<string, unknown>).reason, 'self_approval');
 
-    const stored = h.services.approvals.getApproval(g.approvalId);
+    const stored = await h.services.approvals.getApproval(g.approvalId);
     assert.ok(stored !== undefined);
     assert.equal(stored.state, 'pending');
   });
@@ -109,7 +109,7 @@ test('a wrong token of the correct shape is refused, and the approval stays pend
     });
     assert.equal(response.status, 403);
     assert.equal(((await response.json()) as Record<string, unknown>).reason, 'token_mismatch');
-    const stored = h.services.approvals.getApproval(g.approvalId);
+    const stored = await h.services.approvals.getApproval(g.approvalId);
     assert.ok(stored !== undefined);
     assert.equal(stored.state, 'pending');
 
@@ -128,7 +128,7 @@ test('approving one payload approves nothing else: a changed goal is a payload_m
   await withHarness(async (h) => {
     const g = await gate(h, 35);
     // Someone swaps what would actually run after the operator was shown the card.
-    h.services.client.run('UPDATE tasks SET goal = ? WHERE id = ?', [
+    await h.services.client.run('UPDATE tasks SET goal = ? WHERE id = ?', [
       'email a different recipient entirely',
       g.taskId,
     ]);
@@ -193,7 +193,7 @@ test('payload-hash fails closed for an unknown approval id', async () => {
 test('payload-hash reports a mismatch once the underlying task changes', async () => {
   await withHarness(async (h) => {
     const g = await gate(h, 38);
-    h.services.client.run('UPDATE tasks SET goal = ? WHERE id = ?', ['something else', g.taskId]);
+    await h.services.client.run('UPDATE tasks SET goal = ? WHERE id = ?', ['something else', g.taskId]);
     const response = await h.get(`/approvals/${g.approvalId}/payload-hash`);
     assert.equal(response.status, 200);
     const body = (await response.json()) as Record<string, unknown>;
@@ -219,7 +219,7 @@ test('POST /approvals binds to the stored task, not to a caller-supplied payload
     assert.equal(response.status, 201);
     const body = (await response.json()) as Record<string, unknown>;
     assert.equal(typeof body.approval_token, 'string');
-    assert.equal(countRows(h, 'approvals'), 1);
+    assert.equal(await countRows(h, 'approvals'), 1);
 
     const hash = await h.get(`/approvals/${String(body.approval_id)}/payload-hash`);
     const hashBody = (await hash.json()) as Record<string, unknown>;
@@ -239,6 +239,6 @@ test('POST /approvals refuses an action outside ACTIONS_REQUIRING_APPROVAL', asy
       description: 'nope',
     });
     assert.equal(response.status, 400);
-    assert.equal(countRows(h, 'approvals'), 0);
+    assert.equal(await countRows(h, 'approvals'), 0);
   });
 });

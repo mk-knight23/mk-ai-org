@@ -48,8 +48,8 @@ const INTAKE_STATUS: Readonly<Record<string, number>> = Object.freeze({
   failed: 500,
 });
 
-function handleIntake(ctx: RouteContext): RouteResponse {
-  const outcome = intake(ctx.services, ctx.body);
+async function handleIntake(ctx: RouteContext): Promise<RouteResponse> {
+  const outcome = await intake(ctx.services, ctx.body);
   if (outcome.kind !== 'accepted') {
     ctx.services.log({ level: 'warn', event: `intake_${outcome.kind}` });
     return refuse(INTAKE_STATUS[outcome.kind] ?? 500, outcome.reason, {
@@ -76,7 +76,7 @@ function handleIntake(ctx: RouteContext): RouteResponse {
   };
 }
 
-function handleListTasks(ctx: RouteContext): RouteResponse {
+async function handleListTasks(ctx: RouteContext): Promise<RouteResponse> {
   const state = ctx.query.get('state');
   if (state === null) {
     return refuse(400, `state query parameter is required; one of: ${TASK_STATES.join(', ')}`);
@@ -84,12 +84,12 @@ function handleListTasks(ctx: RouteContext): RouteResponse {
   if (!(TASK_STATES as readonly string[]).includes(state)) {
     return refuse(400, `unknown state; expected one of: ${TASK_STATES.join(', ')}`);
   }
-  const tasks = ctx.services.tasks.listByState(state as TaskState);
+  const tasks = await ctx.services.tasks.listByState(state as TaskState);
   return ok({ state, count: tasks.length, tasks });
 }
 
-function handleGetTask(ctx: RouteContext): RouteResponse {
-  const task = ctx.services.tasks.getTask(ctx.params.id ?? '');
+async function handleGetTask(ctx: RouteContext): Promise<RouteResponse> {
+  const task = await ctx.services.tasks.getTask(ctx.params.id ?? '');
   if (task === undefined) return refuse(404, 'task not found');
   return ok({ task });
 }
@@ -100,9 +100,9 @@ function handleGetTask(ctx: RouteContext): RouteResponse {
  * access to task state at all. Entering `running` past the iteration cap
  * quarantines the task instead, which is core's rule, not this layer's.
  */
-function handleClaim(ctx: RouteContext): RouteResponse {
+async function handleClaim(ctx: RouteContext): Promise<RouteResponse> {
   const taskId = ctx.params.id ?? '';
-  const task = ctx.services.tasks.getTask(taskId);
+  const task = await ctx.services.tasks.getTask(taskId);
   if (task === undefined) return refuse(404, 'task not found');
   if (!isLegalTransition(task.state, 'running')) {
     return refuse(
@@ -111,7 +111,7 @@ function handleClaim(ctx: RouteContext): RouteResponse {
       { state: task.state },
     );
   }
-  const moved = ctx.services.tasks.transition(taskId, 'running', {
+  const moved = await ctx.services.tasks.transition(taskId, 'running', {
     actor: `worker:${task.worker}`,
     reason: 'worker claimed the task',
     expectedFrom: task.state,
@@ -132,8 +132,8 @@ const REPORT_STATUS: Readonly<Record<string, number>> = Object.freeze({
   refused: 409,
 });
 
-function handleReport(ctx: RouteContext): RouteResponse {
-  const outcome = applyReport(ctx.services, ctx.params.id ?? '', ctx.body);
+async function handleReport(ctx: RouteContext): Promise<RouteResponse> {
+  const outcome = await applyReport(ctx.services, ctx.params.id ?? '', ctx.body);
   if (outcome.kind !== 'applied') {
     const reason = outcome.kind === 'not_found' ? 'task not found' : outcome.reason;
     ctx.services.log({ level: 'warn', event: `report_${outcome.kind}` });
@@ -164,28 +164,28 @@ export const ROUTES: readonly Route[] = Object.freeze([
   { method: 'POST', path: '/approvals', handler: handleCreateApproval },
   { method: 'POST', path: '/approvals/:id/decide', handler: handleDecide },
   { method: 'GET', path: '/approvals/:id/payload-hash', handler: handleApprovalPayloadHash },
-  { method: 'GET', path: '/cost', handler: (ctx) => ok(costReport(ctx.services)) },
-  { method: 'GET', path: '/status', handler: (ctx) => ok(statusReport(ctx.services)) },
-  { method: 'GET', path: '/healthz', handler: (ctx) => ok(liveness(ctx.services)) },
+  { method: 'GET', path: '/cost', handler: async (ctx) => ok(await costReport(ctx.services)) },
+  { method: 'GET', path: '/status', handler: async (ctx) => ok(await statusReport(ctx.services)) },
+  { method: 'GET', path: '/healthz', handler: async (ctx) => ok(await liveness(ctx.services)) },
   { method: 'GET', path: '/health', handler: async (ctx) => ok(await healthReport(ctx.services)) },
   {
     method: 'GET',
     path: '/internal/health/postgres',
-    handler: (ctx) => ok(databaseProbe(ctx.services)),
+    handler: async (ctx) => ok(await databaseProbe(ctx.services)),
   },
-  { method: 'POST', path: '/control/stop', handler: (ctx) => ok(engageStop(ctx.services, ctx.body)) },
-  { method: 'POST', path: '/control/resume', handler: (ctx) => ok(releaseStop(ctx.services, ctx.body)) },
+  { method: 'POST', path: '/control/stop', handler: async (ctx) => ok(await engageStop(ctx.services, ctx.body)) },
+  { method: 'POST', path: '/control/resume', handler: async (ctx) => ok(await releaseStop(ctx.services, ctx.body)) },
   {
     method: 'POST',
     path: '/internal/intake/disable',
-    handler: (ctx) => ok(engageStop(ctx.services, ctx.body)),
+    handler: async (ctx) => ok(await engageStop(ctx.services, ctx.body)),
   },
   {
     method: 'POST',
     path: '/internal/intake/enable',
-    handler: (ctx) => ok(releaseStop(ctx.services, ctx.body)),
+    handler: async (ctx) => ok(await releaseStop(ctx.services, ctx.body)),
   },
-  { method: 'POST', path: '/internal/tasks/cancel', handler: (ctx) => cancelTask(ctx.services, ctx.body) },
+  { method: 'POST', path: '/internal/tasks/cancel', handler: async (ctx) => await cancelTask(ctx.services, ctx.body) },
   {
     method: 'POST',
     path: '/internal/components/restart',

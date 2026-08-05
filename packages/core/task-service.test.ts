@@ -9,8 +9,8 @@ import type { CreateTaskInput } from './task-service.ts';
 import { createHarness, taskInput } from './test-support.ts';
 import type { Harness } from './test-support.ts';
 
-function setup(): { harness: Harness; service: TaskService } {
-  const harness = createHarness();
+async function setup(): Promise<{ harness: Harness; service: TaskService }> {
+  const harness = await createHarness();
   const service = new TaskService({
     client: harness.client,
     clock: harness.clock,
@@ -24,18 +24,22 @@ function input(overrides: Record<string, unknown> = {}): CreateTaskInput {
 }
 
 /** Walks a task through a chain of legal states. */
-function walk(service: TaskService, taskId: string, states: readonly TaskState[]): void {
+async function walk(
+  service: TaskService,
+  taskId: string,
+  states: readonly TaskState[],
+): Promise<void> {
   for (const state of states) {
-    service.transition(taskId, state, { actor: 'reliability-worker' });
+    await service.transition(taskId, state, { actor: 'reliability-worker' });
   }
 }
 
-test('createTask persists the task in state received with zero spend', () => {
+test('createTask persists the task in state received with zero spend', async () => {
   // Arrange
-  const { harness, service } = setup();
+  const { harness, service } = await setup();
 
   // Act
-  const task = service.createTask(input());
+  const task = await service.createTask(input());
 
   // Assert
   assert.equal(task.state, 'received');
@@ -43,51 +47,51 @@ test('createTask persists the task in state received with zero spend', () => {
   assert.equal(task.spent_usd, 0);
   assert.equal(task.operator, 'operator-1');
   assert.equal(task.max_iterations, BUDGET.MAX_AGENT_ITERATIONS);
-  assert.equal(service.getTask(task.id)?.goal, 'summarise the weekly reliability report');
-  harness.dispose();
+  assert.equal((await service.getTask(task.id))?.goal, 'summarise the weekly reliability report');
+  await harness.dispose();
 });
 
-test('createTask is idempotent: the same idempotency key returns the same task and one row', () => {
+test('createTask is idempotent: the same idempotency key returns the same task and one row', async () => {
   // Arrange
-  const { harness, service } = setup();
+  const { harness, service } = await setup();
 
   // Act
-  const first = service.createTask(input({ idempotency_key: 'tg:update:4242' }));
-  const second = service.createTask(input({ idempotency_key: 'tg:update:4242', goal: 'different goal text' }));
+  const first = await service.createTask(input({ idempotency_key: 'tg:update:4242' }));
+  const second = await service.createTask(input({ idempotency_key: 'tg:update:4242', goal: 'different goal text' }));
 
   // Assert
   assert.equal(second.id, first.id);
-  assert.equal(countRows(harness.client, 'tasks'), 1);
+  assert.equal(await countRows(harness.client, 'tasks'), 1);
   assert.equal(second.goal, first.goal, 'the replay must not overwrite the original goal');
-  assert.equal(countRows(harness.client, 'task_events'), 1);
-  harness.dispose();
+  assert.equal(await countRows(harness.client, 'task_events'), 1);
+  await harness.dispose();
 });
 
-test('createTask writes the task.received event and its audit row together', () => {
+test('createTask writes the task.received event and its audit row together', async () => {
   // Arrange
-  const { harness, service } = setup();
+  const { harness, service } = await setup();
 
   // Act
-  const task = service.createTask(input());
-  const events = listEventsForTask(harness.client, task.id);
-  const audit = listAuditForTask(harness.client, task.id);
+  const task = await service.createTask(input());
+  const events = await listEventsForTask(harness.client, task.id);
+  const audit = await listAuditForTask(harness.client, task.id);
 
   // Assert
   assert.equal(events.length, 1);
   assert.equal(events[0]?.type, 'task.received');
   assert.equal(audit.length, 1);
   assert.equal(audit[0]?.event_id, events[0]?.id);
-  harness.dispose();
+  await harness.dispose();
 });
 
-test('an illegal transition is rejected and names both states', () => {
+test('an illegal transition is rejected and names both states', async () => {
   // Arrange
-  const { harness, service } = setup();
-  const task = service.createTask(input());
+  const { harness, service } = await setup();
+  const task = await service.createTask(input());
 
   // Act / Assert
-  assert.throws(
-    () => service.transition(task.id, 'running', { actor: 'planner' }),
+  await assert.rejects(
+    service.transition(task.id, 'running', { actor: 'planner' }),
     (error: unknown) => {
       assert.ok(error instanceof IllegalTransitionError);
       assert.equal(error.from, 'received');
@@ -96,17 +100,17 @@ test('an illegal transition is rejected and names both states', () => {
       return true;
     },
   );
-  assert.equal(service.getTask(task.id)?.state, 'received', 'state must not have moved');
-  harness.dispose();
+  assert.equal((await service.getTask(task.id))?.state, 'received', 'state must not have moved');
+  await harness.dispose();
 });
 
-test('a legal transition updates state and appends event plus audit in one unit', () => {
+test('a legal transition updates state and appends event plus audit in one unit', async () => {
   // Arrange
-  const { harness, service } = setup();
-  const task = service.createTask(input());
+  const { harness, service } = await setup();
+  const task = await service.createTask(input());
 
   // Act
-  const outcome = service.transition(task.id, 'validated', {
+  const outcome = await service.transition(task.id, 'validated', {
     actor: 'validator',
     reason: 'schema check passed',
   });
@@ -115,7 +119,7 @@ test('a legal transition updates state and appends event plus audit in one unit'
   assert.equal(outcome.task.state, 'validated');
   assert.equal(outcome.from, 'received');
   assert.equal(outcome.quarantined, false);
-  const events = listEventsForTask(harness.client, task.id);
+  const events = await listEventsForTask(harness.client, task.id);
   assert.equal(events.length, 2);
   assert.equal(events[1]?.type, 'task.state_changed');
   assert.deepEqual(events[1]?.payload, {
@@ -123,40 +127,40 @@ test('a legal transition updates state and appends event plus audit in one unit'
     to: 'validated',
     reason: 'schema check passed',
   });
-  assert.equal(listAuditForTask(harness.client, task.id).length, 2);
-  harness.dispose();
+  assert.equal((await listAuditForTask(harness.client, task.id)).length, 2);
+  await harness.dispose();
 });
 
-test('transition on an unknown task id throws TaskNotFoundError', () => {
+test('transition on an unknown task id throws TaskNotFoundError', async () => {
   // Arrange
-  const { harness, service } = setup();
+  const { harness, service } = await setup();
 
   // Act / Assert
-  assert.throws(
-    () => service.transition('00000000-0000-4000-8000-000000000000', 'validated', { actor: 'x' }),
+  await assert.rejects(
+    service.transition('00000000-0000-4000-8000-000000000000', 'validated', { actor: 'x' }),
     TaskNotFoundError,
   );
-  harness.dispose();
+  await harness.dispose();
 });
 
-test('two concurrent transitions from the same observed state: exactly one succeeds', () => {
+test('two concurrent transitions from the same observed state: exactly one succeeds', async () => {
   // Arrange
-  const { harness, service } = setup();
-  const task = service.createTask(input());
-  walk(service, task.id, ['validated', 'planned', 'queued']);
-  const observed = service.getTask(task.id);
+  const { harness, service } = await setup();
+  const task = await service.createTask(input());
+  await walk(service, task.id, ['validated', 'planned', 'queued']);
+  const observed = await service.getTask(task.id);
   assert.equal(observed?.state, 'queued');
 
   // Act: both writers acted on the same stale read of 'queued'.
-  const winner = service.transition(task.id, 'running', {
+  const winner = await service.transition(task.id, 'running', {
     actor: 'worker-a',
     expectedFrom: 'queued',
   });
 
   // Assert
   assert.equal(winner.task.state, 'running');
-  assert.throws(
-    () => service.transition(task.id, 'running', { actor: 'worker-b', expectedFrom: 'queued' }),
+  await assert.rejects(
+    service.transition(task.id, 'running', { actor: 'worker-b', expectedFrom: 'queued' }),
     (error: unknown) => {
       assert.ok(error instanceof TransitionConflictError);
       assert.equal(error.expectedFrom, 'queued');
@@ -164,61 +168,61 @@ test('two concurrent transitions from the same observed state: exactly one succe
       return true;
     },
   );
-  assert.equal(service.getTask(task.id)?.iterations, 1, 'the loser must not have consumed an iteration');
-  harness.dispose();
+  assert.equal((await service.getTask(task.id))?.iterations, 1, 'the loser must not have consumed an iteration');
+  await harness.dispose();
 });
 
-test('the losing concurrent transition leaves no event or audit row behind', () => {
+test('the losing concurrent transition leaves no event or audit row behind', async () => {
   // Arrange
-  const { harness, service } = setup();
-  const task = service.createTask(input());
-  walk(service, task.id, ['validated', 'planned', 'queued']);
-  service.transition(task.id, 'running', { actor: 'worker-a', expectedFrom: 'queued' });
-  const eventsBefore = countRows(harness.client, 'task_events');
-  const auditBefore = countRows(harness.client, 'audit_log');
+  const { harness, service } = await setup();
+  const task = await service.createTask(input());
+  await walk(service, task.id, ['validated', 'planned', 'queued']);
+  await service.transition(task.id, 'running', { actor: 'worker-a', expectedFrom: 'queued' });
+  const eventsBefore = await countRows(harness.client, 'task_events');
+  const auditBefore = await countRows(harness.client, 'audit_log');
 
   // Act
-  assert.throws(
-    () => service.transition(task.id, 'running', { actor: 'worker-b', expectedFrom: 'queued' }),
+  await assert.rejects(
+    service.transition(task.id, 'running', { actor: 'worker-b', expectedFrom: 'queued' }),
     TransitionConflictError,
   );
 
   // Assert
-  assert.equal(countRows(harness.client, 'task_events'), eventsBefore);
-  assert.equal(countRows(harness.client, 'audit_log'), auditBefore);
-  harness.dispose();
+  assert.equal(await countRows(harness.client, 'task_events'), eventsBefore);
+  assert.equal(await countRows(harness.client, 'audit_log'), auditBefore);
+  await harness.dispose();
 });
 
-test('entering running consumes exactly one iteration', () => {
+test('entering running consumes exactly one iteration', async () => {
   // Arrange
-  const { harness, service } = setup();
-  const task = service.createTask(input());
+  const { harness, service } = await setup();
+  const task = await service.createTask(input());
 
   // Act
-  walk(service, task.id, ['validated', 'planned', 'queued', 'running']);
+  await walk(service, task.id, ['validated', 'planned', 'queued', 'running']);
 
   // Assert
-  assert.equal(service.getTask(task.id)?.iterations, 1);
-  harness.dispose();
+  assert.equal((await service.getTask(task.id))?.iterations, 1);
+  await harness.dispose();
 });
 
-test('entering running past the iteration cap quarantines the task with an audit reason', () => {
+test('entering running past the iteration cap quarantines the task with an audit reason', async () => {
   // Arrange
-  const { harness, service } = setup();
-  const task = service.createTask(input({ max_iterations: 2 }));
-  walk(service, task.id, ['validated', 'planned', 'queued', 'running', 'failed', 'queued', 'running', 'failed', 'queued']);
-  assert.equal(service.getTask(task.id)?.iterations, 2, 'the cap should now be exhausted');
+  const { harness, service } = await setup();
+  const task = await service.createTask(input({ max_iterations: 2 }));
+  await walk(service, task.id, ['validated', 'planned', 'queued', 'running', 'failed', 'queued', 'running', 'failed', 'queued']);
+  assert.equal((await service.getTask(task.id))?.iterations, 2, 'the cap should now be exhausted');
 
   // Act
-  const outcome = service.transition(task.id, 'running', { actor: 'worker-a' });
+  const outcome = await service.transition(task.id, 'running', { actor: 'worker-a' });
 
   // Assert
   assert.equal(outcome.quarantined, true);
   assert.equal(outcome.to, 'quarantined');
   assert.equal(outcome.requested, 'running');
-  assert.equal(service.getTask(task.id)?.state, 'quarantined');
-  assert.equal(service.getTask(task.id)?.iterations, 2, 'quarantining must not consume an iteration');
-  const summaries = listAuditForTask(harness.client, task.id).map((row) => row.summary);
+  assert.equal((await service.getTask(task.id))?.state, 'quarantined');
+  assert.equal((await service.getTask(task.id))?.iterations, 2, 'quarantining must not consume an iteration');
+  const summaries = (await listAuditForTask(harness.client, task.id)).map((row) => row.summary);
   assert.ok(
     summaries.some((s) => s.includes('iteration cap reached: 2/2')),
     `expected an audited cap reason, got: ${summaries.join(' | ')}`,
@@ -227,23 +231,23 @@ test('entering running past the iteration cap quarantines the task with an audit
     summaries.some((s) => s.includes('failed -> quarantined')),
     'the quarantine edge itself must be audited',
   );
-  harness.dispose();
+  await harness.dispose();
 });
 
-test('the iteration cap is the stricter of the task cap and BUDGET.MAX_AGENT_ITERATIONS', () => {
+test('the iteration cap is the stricter of the task cap and BUDGET.MAX_AGENT_ITERATIONS', async () => {
   // Act / Assert
   assert.equal(TaskService.iterationCap(3), 3);
   assert.equal(TaskService.iterationCap(999), BUDGET.MAX_AGENT_ITERATIONS);
   assert.equal(TaskService.iterationCap(BUDGET.MAX_AGENT_ITERATIONS), BUDGET.MAX_AGENT_ITERATIONS);
 });
 
-test('recordCost appends to the ledger and increments spent_usd atomically', () => {
+test('recordCost appends to the ledger and increments spent_usd atomically', async () => {
   // Arrange
-  const { harness, service } = setup();
-  const task = service.createTask(input());
+  const { harness, service } = await setup();
+  const task = await service.createTask(input());
 
   // Act
-  const first = service.recordCost(task.id, {
+  const first = await service.recordCost(task.id, {
     alias: 'mk-routine',
     real_model: 'routine-v3',
     provider: 'deepseek',
@@ -251,7 +255,7 @@ test('recordCost appends to the ledger and increments spent_usd atomically', () 
     tokens_out: 340,
     usd: 0.0123,
   });
-  const second = service.recordCost(task.id, {
+  const second = await service.recordCost(task.id, {
     alias: 'mk-fast',
     real_model: 'fast-v2',
     provider: 'moonshot',
@@ -262,26 +266,26 @@ test('recordCost appends to the ledger and increments spent_usd atomically', () 
 
   // Assert
   assert.notEqual(first.ledger_id, second.ledger_id);
-  assert.equal(countRows(harness.client, 'cost_ledger'), 2);
+  assert.equal(await countRows(harness.client, 'cost_ledger'), 2);
   assert.ok(
     Math.abs(second.spent_usd - 0.0323) < 1e-9,
     `spent_usd should total 0.0323, got ${second.spent_usd}`,
   );
-  const ledgerTotal = harness.client.get<{ total: number }>(
+  const ledgerTotal = await harness.client.get<{ total: number }>(
     'SELECT SUM(usd) AS total FROM cost_ledger WHERE task_id = ?',
     [task.id],
   );
   assert.ok(Math.abs(Number(ledgerTotal?.total) - second.spent_usd) < 1e-9, 'ledger and task total must agree');
-  harness.dispose();
+  await harness.dispose();
 });
 
-test('recordCost emits a cost.recorded event without leaking token counts as secrets', () => {
+test('recordCost emits a cost.recorded event without leaking token counts as secrets', async () => {
   // Arrange
-  const { harness, service } = setup();
-  const task = service.createTask(input());
+  const { harness, service } = await setup();
+  const task = await service.createTask(input());
 
   // Act
-  service.recordCost(task.id, {
+  await service.recordCost(task.id, {
     alias: 'mk-code',
     real_model: 'code-v2',
     provider: 'zai',
@@ -289,7 +293,7 @@ test('recordCost emits a cost.recorded event without leaking token counts as sec
     tokens_out: 5,
     usd: 0.001,
   });
-  const events = listEventsForTask(harness.client, task.id);
+  const events = await listEventsForTask(harness.client, task.id);
 
   // Assert
   const cost = events.find((event) => event.type === 'cost.recorded');
@@ -301,17 +305,16 @@ test('recordCost emits a cost.recorded event without leaking token counts as sec
     tokens_out: 5,
     usd: 0.001,
   });
-  harness.dispose();
+  await harness.dispose();
 });
 
-test('recordCost against an unknown task throws and writes no ledger row', () => {
+test('recordCost against an unknown task throws and writes no ledger row', async () => {
   // Arrange
-  const { harness, service } = setup();
+  const { harness, service } = await setup();
 
   // Act / Assert
-  assert.throws(
-    () =>
-      service.recordCost('00000000-0000-4000-8000-000000000000', {
+  await assert.rejects(
+    service.recordCost('00000000-0000-4000-8000-000000000000', {
         alias: 'mk-fast',
         real_model: 'fast-v2',
         provider: 'deepseek',
@@ -321,17 +324,17 @@ test('recordCost against an unknown task throws and writes no ledger row', () =>
       }),
     TaskNotFoundError,
   );
-  assert.equal(countRows(harness.client, 'cost_ledger'), 0);
-  harness.dispose();
+  assert.equal(await countRows(harness.client, 'cost_ledger'), 0);
+  await harness.dispose();
 });
 
-test('a failure transition records the reason in tasks.failure', () => {
+test('a failure transition records the reason in tasks.failure', async () => {
   // Arrange
-  const { harness, service } = setup();
-  const task = service.createTask(input());
+  const { harness, service } = await setup();
+  const task = await service.createTask(input());
 
   // Act
-  const outcome = service.transition(task.id, 'failed', {
+  const outcome = await service.transition(task.id, 'failed', {
     actor: 'validator',
     reason: 'goal could not be parsed',
   });
@@ -339,22 +342,22 @@ test('a failure transition records the reason in tasks.failure', () => {
   // Assert
   assert.equal(outcome.task.state, 'failed');
   assert.equal(outcome.task.failure, 'goal could not be parsed');
-  harness.dispose();
+  await harness.dispose();
 });
 
-test('terminal states accept no further transitions', () => {
+test('terminal states accept no further transitions', async () => {
   // Arrange
-  const { harness, service } = setup();
-  const task = service.createTask(input());
-  service.transition(task.id, 'cancelled', { actor: 'operator-1', reason: 'operator changed mind' });
+  const { harness, service } = await setup();
+  const task = await service.createTask(input());
+  await service.transition(task.id, 'cancelled', { actor: 'operator-1', reason: 'operator changed mind' });
 
   // Act / Assert
   for (const target of ['queued', 'running', 'completed', 'validated'] as const) {
-    assert.throws(
-      () => service.transition(task.id, target, { actor: 'operator-1' }),
+    await assert.rejects(
+    service.transition(task.id, target, { actor: 'operator-1' }),
       IllegalTransitionError,
       `cancelled -> ${target} must be refused`,
     );
   }
-  harness.dispose();
+  await harness.dispose();
 });

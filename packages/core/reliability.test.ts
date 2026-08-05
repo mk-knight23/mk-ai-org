@@ -17,7 +17,7 @@ import { DeadLetterQueue } from './dead-letter.ts';
 import { appendEvent, countRows, getEventByIdempotencyKey, listEventsForTask } from './event-store.ts';
 import { IntegrationService } from './integration-service.ts';
 import { migrate } from './migrate.ts';
-import { SqliteClient } from './sql/sqlite-client.ts';
+import { AsyncSqliteClient } from './sql/async-sqlite-client.ts';
 import { TaskService } from './task-service.ts';
 import { createFileHarness, createHarness, taskInput, TEST_EPOCH } from './test-support.ts';
 
@@ -37,27 +37,32 @@ const AUDITED_TABLES = [
  * ordered deterministically, hashed canonically. Two databases with the same
  * fingerprint hold the same data.
  */
-function databaseFingerprint(client: SqliteClient): string {
-  const snapshot = AUDITED_TABLES.map((table) => ({
-    table,
-    rows: client
-      .all<Record<string, unknown>>(`SELECT * FROM ${table}`)
-      .map((row) => Object.fromEntries(Object.entries(row).sort(([a], [b]) => a.localeCompare(b))))
-      .map((row) => JSON.stringify(row))
-      .sort(),
-  }));
+async function databaseFingerprint(client: AsyncSqliteClient): Promise<string> {
+  const snapshot: { table: string; rows: string[] }[] = [];
+  for (const table of AUDITED_TABLES) {
+    const rows = await client.all<Record<string, unknown>>(`SELECT * FROM ${table}`);
+    snapshot.push({
+      table,
+      rows: rows
+        .map((row) => Object.fromEntries(Object.entries(row).sort(([a], [b]) => a.localeCompare(b))))
+        .map((row) => JSON.stringify(row))
+        .sort(),
+    });
+  }
   return canonicalHash(snapshot);
 }
 
-function rowCounts(client: SqliteClient): Record<string, number> {
-  return Object.fromEntries(AUDITED_TABLES.map((table) => [table, countRows(client, table)]));
+async function rowCounts(client: AsyncSqliteClient): Promise<Record<string, number>> {
+  const entries: [string, number][] = [];
+  for (const table of AUDITED_TABLES) entries.push([table, await countRows(client, table)]);
+  return Object.fromEntries(entries);
 }
 
-test('a duplicate event replay is a no-op: no second event row and no second audit row', () => {
+test('a duplicate event replay is a no-op: no second event row and no second audit row', async () => {
   // Arrange
-  const harness = createHarness();
+  const harness = await createHarness();
   const tasks = new TaskService({ client: harness.client, clock: harness.clock, ids: harness.ids });
-  const task = tasks.createTask(taskInput() as never);
+  const task = await tasks.createTask(taskInput() as never);
   const envelope = {
     type: 'task.result' as const,
     idempotency_key: 'n8n:webhook:delivery-77',
@@ -68,34 +73,33 @@ test('a duplicate event replay is a no-op: no second event row and no second aud
   };
 
   // Act
-  const first = appendEvent(harness.client, envelope, harness.clock, harness.ids);
-  const second = appendEvent(harness.client, envelope, harness.clock, harness.ids);
+  const first = await appendEvent(harness.client, envelope, harness.clock, harness.ids);
+  const second = await appendEvent(harness.client, envelope, harness.clock, harness.ids);
 
   // Assert
   assert.equal(first.inserted, true);
   assert.equal(second.inserted, false);
   assert.equal(second.event.id, first.event.id, 'the replay must return the stored envelope');
-  assert.equal(countRows(harness.client, 'task_events'), 2, 'task.received plus one result event');
-  assert.equal(countRows(harness.client, 'audit_log'), 2);
-  assert.deepEqual(getEventByIdempotencyKey(harness.client, envelope.idempotency_key)?.payload, {
+  assert.equal(await countRows(harness.client, 'task_events'), 2, 'task.received plus one result event');
+  assert.equal(await countRows(harness.client, 'audit_log'), 2);
+  assert.deepEqual((await getEventByIdempotencyKey(harness.client, envelope.idempotency_key))?.payload, {
     ok: true,
   });
-  harness.dispose();
+  await harness.dispose();
 });
 
-test('a throw inside a transaction leaves NO partial rows from that transaction', () => {
+test('a throw inside a transaction leaves NO partial rows from that transaction', async () => {
   // Arrange
-  const harness = createHarness();
+  const harness = await createHarness();
   const tasks = new TaskService({ client: harness.client, clock: harness.clock, ids: harness.ids });
-  const task = tasks.createTask(taskInput() as never);
-  const before = rowCounts(harness.client);
+  const task = await tasks.createTask(taskInput() as never);
+  const before = await rowCounts(harness.client);
 
   // Act: a realistic composite unit of work that fails on its last step.
-  assert.throws(
-    () =>
-      harness.client.transaction(() => {
-        tasks.transition(task.id, 'validated', { actor: 'validator' });
-        tasks.recordCost(task.id, {
+  await assert.rejects(
+    harness.client.transaction(async () => {
+        await tasks.transition(task.id, 'validated', { actor: 'validator' });
+        await tasks.recordCost(task.id, {
           alias: 'mk-routine',
           real_model: 'routine-v3',
           provider: 'deepseek',
@@ -103,7 +107,7 @@ test('a throw inside a transaction leaves NO partial rows from that transaction'
           tokens_out: 50,
           usd: 0.004,
         });
-        appendEvent(
+        await appendEvent(
           harness.client,
           {
             type: 'task.result',
@@ -122,25 +126,25 @@ test('a throw inside a transaction leaves NO partial rows from that transaction'
   );
 
   // Assert
-  assert.deepEqual(rowCounts(harness.client), before);
-  assert.equal(tasks.getTask(task.id)?.state, 'received', 'the state change must be gone');
-  assert.equal(tasks.getTask(task.id)?.spent_usd, 0, 'the cost increment must be gone');
-  assert.equal(getEventByIdempotencyKey(harness.client, 'partial:1'), undefined);
-  harness.dispose();
+  assert.deepEqual(await rowCounts(harness.client), before);
+  assert.equal((await tasks.getTask(task.id))?.state, 'received', 'the state change must be gone');
+  assert.equal((await tasks.getTask(task.id))?.spent_usd, 0, 'the cost increment must be gone');
+  assert.equal(await getEventByIdempotencyKey(harness.client, 'partial:1'), undefined);
+  await harness.dispose();
 });
 
-test('an idempotency-key collision inside a transaction rolls the whole unit back', () => {
+test('an idempotency-key collision inside a transaction rolls the whole unit back', async () => {
   // Arrange
-  const harness = createHarness();
+  const harness = await createHarness();
   const tasks = new TaskService({ client: harness.client, clock: harness.clock, ids: harness.ids });
-  const task = tasks.createTask(taskInput() as never);
-  const before = rowCounts(harness.client);
+  const task = await tasks.createTask(taskInput() as never);
+  const before = await rowCounts(harness.client);
 
   // Act: reuse the createTask event key, which is UNIQUE.
-  assert.throws(() =>
-    harness.client.transaction(() => {
-      tasks.transition(task.id, 'validated', { actor: 'validator' });
-      harness.client.run(
+  await assert.rejects(
+    harness.client.transaction(async () => {
+      await tasks.transition(task.id, 'validated', { actor: 'validator' });
+      await harness.client.run(
         'INSERT INTO task_events (id, type, idempotency_key, task_id, actor, occurred_at, payload) VALUES (?,?,?,?,?,?,?)',
         [
           'dup-1',
@@ -156,22 +160,22 @@ test('an idempotency-key collision inside a transaction rolls the whole unit bac
   );
 
   // Assert
-  assert.deepEqual(rowCounts(harness.client), before);
-  assert.equal(tasks.getTask(task.id)?.state, 'received');
-  harness.dispose();
+  assert.deepEqual(await rowCounts(harness.client), before);
+  assert.equal((await tasks.getTask(task.id))?.state, 'received');
+  await harness.dispose();
 });
 
-test('restart recovery: an in-flight task is readable in its last persisted state after reopen', () => {
+test('restart recovery: an in-flight task is readable in its last persisted state after reopen', async () => {
   // Arrange
-  const harness = createFileHarness('restart');
+  const harness = await createFileHarness('restart');
   const file = harness.file as string;
   const tasks = new TaskService({ client: harness.client, clock: harness.clock, ids: harness.ids });
-  const task = tasks.createTask(taskInput({ idempotency_key: 'tg:update:restart' }) as never);
-  tasks.transition(task.id, 'validated', { actor: 'validator' });
-  tasks.transition(task.id, 'planned', { actor: 'planner' });
-  tasks.transition(task.id, 'queued', { actor: 'scheduler' });
-  tasks.transition(task.id, 'running', { actor: 'worker-a' });
-  tasks.recordCost(task.id, {
+  const task = await tasks.createTask(taskInput({ idempotency_key: 'tg:update:restart' }) as never);
+  await tasks.transition(task.id, 'validated', { actor: 'validator' });
+  await tasks.transition(task.id, 'planned', { actor: 'planner' });
+  await tasks.transition(task.id, 'queued', { actor: 'scheduler' });
+  await tasks.transition(task.id, 'running', { actor: 'worker-a' });
+  await tasks.recordCost(task.id, {
     alias: 'mk-research',
     real_model: 'research-v1',
     provider: 'dashscope',
@@ -179,40 +183,40 @@ test('restart recovery: an in-flight task is readable in its last persisted stat
     tokens_out: 800,
     usd: 0.031,
   });
-  const expectedFingerprint = databaseFingerprint(harness.client);
-  const expectedCounts = rowCounts(harness.client);
+  const expectedFingerprint = await databaseFingerprint(harness.client);
+  const expectedCounts = await rowCounts(harness.client);
 
   // Act: simulate a hard process restart -- close the handle, reopen the same file.
-  harness.client.close();
-  const reopened = new SqliteClient({ location: file });
-  const recovered = migrate(reopened, { dialect: 'sqlite' });
+  await harness.client.close();
+  const reopened = new AsyncSqliteClient({ location: file });
+  const recovered = await migrate(reopened, { dialect: 'sqlite' });
   const afterRestart = new TaskService({
     client: reopened,
     clock: fixedClock(TEST_EPOCH),
     ids: uuidSource,
   });
-  const recoveredTask = afterRestart.getTask(task.id);
+  const recoveredTask = await afterRestart.getTask(task.id);
 
   // Assert
   assert.equal(recovered.applied, false, 'migrate on a warm database must be a no-op');
   assert.equal(recoveredTask?.state, 'running', 'the in-flight state must have survived');
   assert.equal(recoveredTask?.iterations, 1);
   assert.ok(Math.abs((recoveredTask?.spent_usd ?? 0) - 0.031) < 1e-9);
-  assert.equal(listEventsForTask(reopened, task.id).length, 6);
-  assert.deepEqual(rowCounts(reopened), expectedCounts);
-  assert.equal(databaseFingerprint(reopened), expectedFingerprint);
+  assert.equal((await listEventsForTask(reopened, task.id)).length, 6);
+  assert.deepEqual(await rowCounts(reopened), expectedCounts);
+  assert.equal(await databaseFingerprint(reopened), expectedFingerprint);
 
   // And the recovered task can still be advanced legally.
-  const resumed = afterRestart.transition(task.id, 'validating', { actor: 'worker-a' });
+  const resumed = await afterRestart.transition(task.id, 'validating', { actor: 'worker-a' });
   assert.equal(resumed.task.state, 'validating');
 
-  reopened.close();
-  harness.dispose();
+  await reopened.close();
+  await harness.dispose();
 });
 
-test('backup and restore round trip: the copy has identical row counts and checksum', () => {
+test('backup and restore round trip: the copy has identical row counts and checksum', async () => {
   // Arrange
-  const harness = createFileHarness('backup');
+  const harness = await createFileHarness('backup');
   const file = harness.file as string;
   const dir = harness.dir as string;
   const tasks = new TaskService({ client: harness.client, clock: harness.clock, ids: harness.ids });
@@ -220,9 +224,9 @@ test('backup and restore round trip: the copy has identical row counts and check
   const dlq = new DeadLetterQueue({ client: harness.client, clock: harness.clock, ids: harness.ids });
 
   for (let i = 0; i < 5; i += 1) {
-    const task = tasks.createTask(taskInput({ idempotency_key: `tg:update:${i}` }) as never);
-    tasks.transition(task.id, 'validated', { actor: 'validator' });
-    tasks.recordCost(task.id, {
+    const task = await tasks.createTask(taskInput({ idempotency_key: `tg:update:${i}` }) as never);
+    await tasks.transition(task.id, 'validated', { actor: 'validator' });
+    await tasks.recordCost(task.id, {
       alias: 'mk-fast',
       real_model: 'fast-v2',
       provider: 'minimax',
@@ -231,14 +235,14 @@ test('backup and restore round trip: the copy has identical row counts and check
       usd: 0.001 * i,
     });
     if (i % 2 === 0) {
-      dlq.quarantine({
+      await dlq.quarantine({
         event: { id: `evt-${i}`, type: 'task.result', task_id: task.id, payload: { i } },
         failureReason: 'downstream returned 503',
         attempts: 3,
       });
     }
   }
-  integrations.record('telegram-bot', {
+  await integrations.record('telegram-bot', {
     ui_status: 'present',
     backend_status: 'present',
     credential_status: 'present',
@@ -247,22 +251,22 @@ test('backup and restore round trip: the copy has identical row counts and check
     verified_production: false,
   });
 
-  const originalCounts = rowCounts(harness.client);
-  const originalFingerprint = databaseFingerprint(harness.client);
+  const originalCounts = await rowCounts(harness.client);
+  const originalFingerprint = await databaseFingerprint(harness.client);
 
   // Act: a cold backup -- close, copy the single file, reopen the copy.
-  harness.client.close();
+  await harness.client.close();
   const backupPath = path.join(dir, 'backup.sqlite');
   copyFileSync(file, backupPath);
-  const restored = new SqliteClient({ location: backupPath });
+  const restored = new AsyncSqliteClient({ location: backupPath });
 
   // Assert
   assert.ok(statSync(backupPath).size > 0, 'the backup file must not be empty');
-  assert.deepEqual(rowCounts(restored), originalCounts);
-  assert.equal(databaseFingerprint(restored), originalFingerprint);
+  assert.deepEqual(await rowCounts(restored), originalCounts);
+  assert.equal(await databaseFingerprint(restored), originalFingerprint);
   assert.equal(originalCounts.tasks, 5);
   assert.equal(originalCounts.dead_letters, 3);
-  assert.equal(migrate(restored, { dialect: 'sqlite' }).applied, false);
+  assert.equal((await migrate(restored, { dialect: 'sqlite' })).applied, false);
 
   // The restored database is writable and still enforces its constraints.
   const restoredTasks = new TaskService({
@@ -270,39 +274,39 @@ test('backup and restore round trip: the copy has identical row counts and check
     clock: fixedClock(TEST_EPOCH),
     ids: uuidSource,
   });
-  const replay = restoredTasks.createTask(taskInput({ idempotency_key: 'tg:update:0' }) as never);
-  assert.equal(rowCounts(restored).tasks, 5, 'the restored database keeps its idempotency guarantee');
+  const replay = await restoredTasks.createTask(taskInput({ idempotency_key: 'tg:update:0' }) as never);
+  assert.equal((await rowCounts(restored)).tasks, 5, 'the restored database keeps its idempotency guarantee');
   assert.equal(replay.idempotency_key, 'tg:update:0');
 
-  restored.close();
-  harness.dispose();
+  await restored.close();
+  await harness.dispose();
 });
 
-test('a mutated backup produces a different fingerprint, proving the checksum is meaningful', () => {
+test('a mutated backup produces a different fingerprint, proving the checksum is meaningful', async () => {
   // Arrange
-  const harness = createFileHarness('fingerprint');
+  const harness = await createFileHarness('fingerprint');
   const tasks = new TaskService({ client: harness.client, clock: harness.clock, ids: harness.ids });
-  tasks.createTask(taskInput() as never);
-  const before = databaseFingerprint(harness.client);
+  await tasks.createTask(taskInput() as never);
+  const before = await databaseFingerprint(harness.client);
 
   // Act
-  tasks.createTask(taskInput({ idempotency_key: 'tg:update:2' }) as never);
-  const after = databaseFingerprint(harness.client);
+  await tasks.createTask(taskInput({ idempotency_key: 'tg:update:2' }) as never);
+  const after = await databaseFingerprint(harness.client);
 
   // Assert
   assert.notEqual(before, after);
-  harness.dispose();
+  await harness.dispose();
 });
 
-test('a failed event is quarantined with its payload, reason and attempt count', () => {
+test('a failed event is quarantined with its payload, reason and attempt count', async () => {
   // Arrange
-  const harness = createHarness();
+  const harness = await createHarness();
   const tasks = new TaskService({ client: harness.client, clock: harness.clock, ids: harness.ids });
-  const task = tasks.createTask(taskInput() as never);
+  const task = await tasks.createTask(taskInput() as never);
   const dlq = new DeadLetterQueue({ client: harness.client, clock: harness.clock, ids: harness.ids });
 
   // Act
-  const quarantined = dlq.quarantine({
+  const quarantined = await dlq.quarantine({
     event: { id: 'evt-1', type: 'model.call', task_id: task.id, payload: { alias: 'mk-code', attempt: 3 } },
     failureReason: 'provider timeout after 3 attempts',
     attempts: 3,
@@ -312,54 +316,53 @@ test('a failed event is quarantined with its payload, reason and attempt count',
   assert.equal(quarantined.failure_reason, 'provider timeout after 3 attempts');
   assert.equal(quarantined.attempts, 3);
   assert.deepEqual(quarantined.payload, { alias: 'mk-code', attempt: 3 });
-  assert.equal(dlq.listUnresolved().length, 1);
-  assert.equal(dlq.resolve(quarantined.id)?.resolved_at !== null, true);
-  assert.equal(dlq.listUnresolved().length, 0, 'a resolved letter leaves the queue');
-  assert.equal(countRows(harness.client, 'dead_letters'), 1, 'but the evidence row remains');
-  harness.dispose();
+  assert.equal((await dlq.listUnresolved()).length, 1);
+  assert.equal((await dlq.resolve(quarantined.id))?.resolved_at !== null, true);
+  assert.equal((await dlq.listUnresolved()).length, 0, 'a resolved letter leaves the queue');
+  assert.equal(await countRows(harness.client, 'dead_letters'), 1, 'but the evidence row remains');
+  await harness.dispose();
 });
 
-test('quarantining with fewer than one attempt is refused', () => {
+test('quarantining with fewer than one attempt is refused', async () => {
   // Arrange
-  const harness = createHarness();
+  const harness = await createHarness();
   const dlq = new DeadLetterQueue({ client: harness.client, clock: harness.clock, ids: harness.ids });
 
   // Act / Assert
-  assert.throws(
-    () =>
-      dlq.quarantine({
+  await assert.rejects(
+    dlq.quarantine({
         event: { id: 'e', type: 'model.call', task_id: null, payload: {} },
         failureReason: 'x',
         attempts: 0,
       }),
     RangeError,
   );
-  harness.dispose();
+  await harness.dispose();
 });
 
-test('an audit row cannot be orphaned: deleting a referenced task is refused', () => {
+test('an audit row cannot be orphaned: deleting a referenced task is refused', async () => {
   // Arrange
-  const harness = createHarness();
+  const harness = await createHarness();
   const tasks = new TaskService({ client: harness.client, clock: harness.clock, ids: harness.ids });
-  const task = tasks.createTask(taskInput() as never);
+  const task = await tasks.createTask(taskInput() as never);
 
   // Act / Assert: audit_log uses ON DELETE RESTRICT, so audit history cannot be
   // destroyed by removing the task it describes.
-  assert.throws(
-    () => harness.client.run('DELETE FROM tasks WHERE id = ?', [task.id]),
+  await assert.rejects(
+    harness.client.run('DELETE FROM tasks WHERE id = ?', [task.id]),
     /FOREIGN KEY constraint failed/,
   );
-  assert.equal(countRows(harness.client, 'audit_log'), 1);
-  harness.dispose();
+  assert.equal(await countRows(harness.client, 'audit_log'), 1);
+  await harness.dispose();
 });
 
-test('the integration matrix refuses to claim more than the evidence supports', () => {
+test('the integration matrix refuses to claim more than the evidence supports', async () => {
   // Arrange
-  const harness = createHarness();
+  const harness = await createHarness();
   const integrations = new IntegrationService({ client: harness.client, clock: harness.clock });
 
   // Act
-  const uiOnly = integrations.record('gmail-panel', {
+  const uiOnly = await integrations.record('gmail-panel', {
     ui_status: 'present',
     backend_status: 'absent',
     credential_status: 'absent',
@@ -367,7 +370,7 @@ test('the integration matrix refuses to claim more than the evidence supports', 
     verified_staging: false,
     verified_production: false,
   });
-  const blocked = integrations.record('whatsapp-send', {
+  const blocked = await integrations.record('whatsapp-send', {
     ui_status: 'present',
     backend_status: 'present',
     credential_status: 'absent',
@@ -375,7 +378,7 @@ test('the integration matrix refuses to claim more than the evidence supports', 
     verified_staging: false,
     verified_production: false,
   });
-  const verified = integrations.record('task-service', {
+  const verified = await integrations.record('task-service', {
     ui_status: 'present',
     backend_status: 'present',
     credential_status: 'present',
@@ -389,8 +392,8 @@ test('the integration matrix refuses to claim more than the evidence supports', 
   assert.equal(blocked.classification, 'blocked_credentials');
   assert.equal(verified.classification, 'production_verified');
   assert.deepEqual(
-    integrations.listUnverified().map((r) => r.component).sort(),
+    (await integrations.listUnverified()).map((r) => r.component).sort(),
     ['gmail-panel', 'whatsapp-send'],
   );
-  harness.dispose();
+  await harness.dispose();
 });

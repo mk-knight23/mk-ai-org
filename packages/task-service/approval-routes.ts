@@ -41,7 +41,7 @@ export function approvalView(approval: ApprovalRecord): Readonly<Record<string, 
  * call it. Returns the raw one-time token exactly once — see the note in intake.ts
  * for why this response, and only the approval-creating responses, may carry it.
  */
-export function handleCreateApproval(ctx: RouteContext): RouteResponse {
+export async function handleCreateApproval(ctx: RouteContext): Promise<RouteResponse> {
   const record = bodyRecord(ctx.body);
   const taskId = typeof record.task_id === 'string' ? record.task_id : null;
   const action = typeof record.action === 'string' ? record.action : null;
@@ -55,7 +55,7 @@ export function handleCreateApproval(ctx: RouteContext): RouteResponse {
   if (requestedBy.length === 0) return refuse(400, 'requested_by is required');
   if (description.length === 0) return refuse(400, 'description is required');
 
-  const task = ctx.services.tasks.getTask(taskId);
+  const task = await ctx.services.tasks.getTask(taskId);
   if (task === undefined) return refuse(404, 'task not found');
 
   const ttl =
@@ -65,7 +65,7 @@ export function handleCreateApproval(ctx: RouteContext): RouteResponse {
       ? record.ttl_seconds
       : APPROVAL_TTL_SECONDS;
 
-  const requested = ctx.services.approvals.requestApproval({
+  const requested = await ctx.services.approvals.requestApproval({
     taskId,
     action: action as ApprovalAction,
     description: description.slice(0, MAX_DESCRIPTION_LENGTH),
@@ -92,7 +92,7 @@ const DECISION_STATUS: Readonly<Record<string, number>> = Object.freeze({
 });
 
 /** Delegates to core's ApprovalService, which owns every refusal reason. */
-export function handleDecide(ctx: RouteContext): RouteResponse {
+export async function handleDecide(ctx: RouteContext): Promise<RouteResponse> {
   const record = bodyRecord(ctx.body);
   const token = typeof record.token === 'string' ? record.token : null;
   const decidedBy = typeof record.decided_by === 'string' ? record.decided_by.trim() : '';
@@ -105,16 +105,16 @@ export function handleDecide(ctx: RouteContext): RouteResponse {
   if (decidedBy.length === 0) return refuse(400, 'decided_by is required');
 
   const approvalId = ctx.params.id ?? '';
-  const approval = ctx.services.approvals.getApproval(approvalId);
+  const approval = await ctx.services.approvals.getApproval(approvalId);
   if (approval === undefined) return refuse(404, 'not_found');
 
-  const task = ctx.services.tasks.getTask(approval.task_id);
+  const task = await ctx.services.tasks.getTask(approval.task_id);
   if (task === undefined) {
     // What would execute cannot be re-derived, so the binding cannot be proved.
     return refuse(409, 'payload_mismatch', { detail: 'the approved task no longer exists' });
   }
 
-  const outcome = ctx.services.approvals.decide({
+  const outcome = await ctx.services.approvals.decide({
     approvalId,
     token,
     payloadAtDecisionTime: approvalPayloadFor(task),
@@ -136,9 +136,9 @@ export function handleDecide(ctx: RouteContext): RouteResponse {
  * The FULL hash is returned, never a truncation — a truncated hash is cheap to
  * collide against, which is the reason Contract 4 insists on the whole thing.
  */
-export function handleApprovalPayloadHash(ctx: RouteContext): RouteResponse {
+export async function handleApprovalPayloadHash(ctx: RouteContext): Promise<RouteResponse> {
   const approvalId = ctx.params.id ?? '';
-  const approval = ctx.services.approvals.getApproval(approvalId);
+  const approval = await ctx.services.approvals.getApproval(approvalId);
   if (approval === undefined) {
     return {
       status: 404,
@@ -151,7 +151,7 @@ export function handleApprovalPayloadHash(ctx: RouteContext): RouteResponse {
       },
     };
   }
-  const task = ctx.services.tasks.getTask(approval.task_id);
+  const task = await ctx.services.tasks.getTask(approval.task_id);
   if (task === undefined) {
     return {
       status: 409,
@@ -181,9 +181,9 @@ export function handleApprovalPayloadHash(ctx: RouteContext): RouteResponse {
  * anything that is not a 64-character sha256 hex as a mismatch — so the sentinel
  * refuses by construction for an unknown task.
  */
-export function handleTaskPayloadHash(ctx: RouteContext): RouteResponse {
+export async function handleTaskPayloadHash(ctx: RouteContext): Promise<RouteResponse> {
   const taskId = ctx.params.id ?? '';
-  const task = ctx.services.tasks.getTask(taskId);
+  const task = await ctx.services.tasks.getTask(taskId);
   if (task === undefined) {
     return {
       status: 404,

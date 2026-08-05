@@ -18,3 +18,4 @@ export * from './update-pipeline.ts';
 export * from './rollback.ts';
 export * from './backup-verify.ts';
 export { createSqliteClient } from './sqlite-client.ts';
+export { createAsyncSqliteClient } from './async-sqlite-client.ts';

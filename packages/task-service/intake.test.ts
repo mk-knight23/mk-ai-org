@@ -20,9 +20,9 @@ test('intake accepts a valid envelope, returns a task id, and persists exactly o
     assert.equal(body.state, 'queued');
     assert.equal(body.requires_approval, false);
     assert.equal(body.duplicate, false);
-    assert.equal(countRows(h, 'tasks'), 1);
+    assert.equal(await countRows(h, 'tasks'), 1);
 
-    const stored = h.services.tasks.getTask(String(body.task_id));
+    const stored = await h.services.tasks.getTask(String(body.task_id));
     assert.ok(stored !== undefined);
     assert.equal(stored.state, 'queued');
     assert.equal(stored.idempotency_key, 'telegram:update:7');
@@ -42,11 +42,11 @@ test('the same idempotency_key posted twice yields one task row and the same id'
 
     assert.equal(a.task_id, b.task_id);
     assert.equal(b.duplicate, true);
-    assert.equal(countRows(h, 'tasks'), 1);
+    assert.equal(await countRows(h, 'tasks'), 1);
     // The replay must not double the audit trail either.
     assert.equal(
-      countRows(h, 'task_events'),
-      countRows(h, 'audit_log'),
+      await countRows(h, 'task_events'),
+      await countRows(h, 'audit_log'),
       'every event still has exactly one audit row',
     );
   });
@@ -65,7 +65,7 @@ test('an email intent parks the task behind an approval and returns the one-time
     assert.equal(body.requires_approval, true);
     assert.equal(typeof body.approval_id, 'string');
     assert.equal(typeof body.approval_token, 'string');
-    assert.equal(countRows(h, 'approvals'), 1);
+    assert.equal(await countRows(h, 'approvals'), 1);
 
     // The token has core's real shape (D-0008 base64url), checked against core's own
     // derived constant so this assertion cannot drift from the minter.
@@ -74,7 +74,7 @@ test('an email intent parks the task behind an approval and returns the one-time
     assert.equal(token.length, APPROVAL_TOKEN_CHARS);
 
     // The raw token is never stored; only its sha256, which stays 64 hex characters.
-    const row = h.services.client.get<{ token_hash: string }>(
+    const row = await h.services.client.get<{ token_hash: string }>(
       'SELECT token_hash FROM approvals WHERE id = ?',
       [String(body.approval_id)],
     );
@@ -93,7 +93,7 @@ test('intake is refused while emergency-stopped, and /health and /status still a
     assert.equal(refused.status, 503);
     const refusedBody = (await refused.json()) as Record<string, unknown>;
     assert.match(String(refusedBody.reason), /emergency stop engaged/);
-    assert.equal(countRows(h, 'tasks'), 0);
+    assert.equal(await countRows(h, 'tasks'), 0);
 
     const health = await h.get('/health');
     assert.equal(health.status, 200, 'health must stay answerable while stopped');
@@ -120,13 +120,13 @@ test('a controlled resume reopens intake', async () => {
 
     const accepted = await h.post('/tasks', intakeEnvelope({ updateId: 11 }));
     assert.equal(accepted.status, 201);
-    assert.equal(countRows(h, 'tasks'), 1);
+    assert.equal(await countRows(h, 'tasks'), 1);
   });
 });
 
 test('intake is blocked when the month has already reached the hard stop', async () => {
   await withHarness(async (h) => {
-    h.services.client.run(
+    await h.services.client.run(
       `INSERT INTO cost_ledger (id, task_id, alias, real_model, provider, tokens_in, tokens_out, usd, occurred_at)
        VALUES (?, NULL, 'mk-fast', 'glm-4.7-flashx', 'zai', 0, 0, ?, ?)`,
       ['ledger-over-budget', BUDGET.MONTHLY_HARD_STOP_USD + 1, new Date().toISOString()],
@@ -136,7 +136,7 @@ test('intake is blocked when the month has already reached the hard stop', async
     assert.equal(response.status, 402);
     const body = (await response.json()) as Record<string, unknown>;
     assert.match(String(body.reason), /hard stop/i);
-    assert.equal(countRows(h, 'tasks'), 0);
+    assert.equal(await countRows(h, 'tasks'), 0);
   });
 });
 
@@ -147,7 +147,7 @@ test('intake is blocked when the chosen model is unpriceable', async () => {
     assert.equal(response.status, 402);
     const body = (await response.json()) as Record<string, unknown>;
     assert.match(String(body.reason), /pricing unverified/);
-    assert.equal(countRows(h, 'tasks'), 0, 'an unpriceable task must not be created at all');
+    assert.equal(await countRows(h, 'tasks'), 0, 'an unpriceable task must not be created at all');
   });
 });
 
@@ -169,7 +169,7 @@ test('a malformed envelope is refused before anything is written', async () => {
     });
     assert.equal(badIntent.status, 400);
 
-    assert.equal(countRows(h, 'tasks'), 0);
+    assert.equal(await countRows(h, 'tasks'), 0);
   });
 });
 
@@ -181,7 +181,7 @@ test('a caller-supplied risk cannot go below the intent risk floor', async () =>
     );
     assert.equal(response.status, 201);
     const body = (await response.json()) as Record<string, unknown>;
-    const stored = h.services.tasks.getTask(String(body.task_id));
+    const stored = await h.services.tasks.getTask(String(body.task_id));
     assert.ok(stored !== undefined);
     assert.notEqual(stored.risk, 'low');
   });

@@ -83,26 +83,26 @@ interface EnqueueResult {
  * queued state. One transaction: a failure anywhere leaves the task in `received`
  * with nothing half-applied, rather than queued without its approval gate.
  */
-function createApprovalAndEnqueue(
+async function createApprovalAndEnqueue(
   services: Services,
   task: TaskRecord,
   intake: TaskIntake,
   actor: string,
-): EnqueueResult {
-  return services.client.transaction(() => {
-    services.tasks.transition(task.id, 'validated', {
+): Promise<EnqueueResult> {
+  return await services.client.transaction(async () => {
+    await services.tasks.transition(task.id, 'validated', {
       actor,
       reason: 'envelope validated and classified',
       expectedFrom: 'received',
     });
-    services.tasks.transition(task.id, 'planned', {
+    await services.tasks.transition(task.id, 'planned', {
       actor,
       reason: `classified intent=${intake.intent} risk=${intake.risk} worker=${intake.worker}`,
       expectedFrom: 'validated',
     });
 
     if (!requiresApproval(intake.intent)) {
-      const queued = services.tasks.transition(task.id, 'queued', {
+      const queued = await services.tasks.transition(task.id, 'queued', {
         actor,
         reason: 'enqueued for worker dispatch',
         expectedFrom: 'planned',
@@ -115,7 +115,7 @@ function createApprovalAndEnqueue(
       throw new Error(`intent ${intake.intent} requires approval but maps to no approval action`);
     }
 
-    const requested = services.approvals.requestApproval({
+    const requested = await services.approvals.requestApproval({
       taskId: task.id,
       action,
       description: intake.goal,
@@ -124,7 +124,7 @@ function createApprovalAndEnqueue(
       ttlSeconds: APPROVAL_TTL_SECONDS,
     });
 
-    const parked = services.tasks.transition(task.id, 'awaiting_approval', {
+    const parked = await services.tasks.transition(task.id, 'awaiting_approval', {
       actor,
       reason: `approval ${requested.approval.id} required for ${action}`,
       expectedFrom: 'planned',
@@ -139,7 +139,7 @@ function createApprovalAndEnqueue(
 }
 
 /** Runs the whole intake pipeline for one request body. Never throws. */
-export function intake(services: Services, body: unknown): IntakeOutcome {
+export async function intake(services: Services, body: unknown): Promise<IntakeOutcome> {
   const envelope = validateEnvelope(body);
   if (!envelope.ok) return { kind: 'invalid', reason: envelope.reason };
 
@@ -147,13 +147,13 @@ export function intake(services: Services, body: unknown): IntakeOutcome {
   if (!classified.ok) return { kind: 'invalid', reason: classified.reason };
   const intake_ = classified.value;
 
-  const admission = admitIntake(services.client, {
+  const admission = await admitIntake(services.client, {
     read_only: false,
-    description: `task intake (${intake_.intent})`,
+    description: `await task intake (${intake_.intent})`,
   });
   if (!admission.admitted) return { kind: 'stopped', reason: admission.reason };
 
-  const state = readBudgetState(services.client, services.clock, isStopped(services.client));
+  const state = await readBudgetState(services.client, services.clock, await isStopped(services.client));
   const verdict = adjudicate(state, {
     alias: intake_.model_alias,
     risk: intake_.risk,
@@ -163,13 +163,13 @@ export function intake(services: Services, body: unknown): IntakeOutcome {
   });
   if (verdict.decision === 'block') return { kind: 'budget_blocked', reason: verdict.reason };
 
-  const existing = services.tasks.findByIdempotencyKey(envelope.value.idempotency_key);
+  const existing = await services.tasks.findByIdempotencyKey(envelope.value.idempotency_key);
   if (existing !== undefined) {
     return duplicateOutcome(existing, { decision: verdict.decision, reason: verdict.reason });
   }
 
   try {
-    const task = services.tasks.createTask({
+    const task = await services.tasks.createTask({
       operator: envelope.value.actor,
       source: intake_.source,
       intent: intake_.intent,
@@ -189,7 +189,7 @@ export function intake(services: Services, body: unknown): IntakeOutcome {
       return duplicateOutcome(task, { decision: verdict.decision, reason: verdict.reason });
     }
 
-    const enqueued = createApprovalAndEnqueue(services, task, intake_, envelope.value.actor);
+    const enqueued = await createApprovalAndEnqueue(services, task, intake_, envelope.value.actor);
 
     return {
       kind: 'accepted',
@@ -203,7 +203,7 @@ export function intake(services: Services, body: unknown): IntakeOutcome {
       budget_reason: verdict.reason,
     };
   } catch (error: unknown) {
-    return { kind: 'failed', reason: describe(error), dead_letter_id: deadLetter(services, envelope.value, error) };
+    return { kind: 'failed', reason: describe(error), dead_letter_id: await deadLetter(services, envelope.value, error) };
   }
 }
 
@@ -216,13 +216,13 @@ function describe(error: unknown): string {
  * payload so it can be replayed deliberately. A failure to dead-letter is itself
  * reported rather than masked.
  */
-function deadLetter(
+async function deadLetter(
   services: Services,
   envelope: EventEnvelope<unknown>,
   error: unknown,
-): string | null {
+): Promise<string | null> {
   try {
-    const row = services.deadLetters.quarantine({
+    const row = await services.deadLetters.quarantine({
       event: {
         id: envelope.id,
         type: 'task.received',

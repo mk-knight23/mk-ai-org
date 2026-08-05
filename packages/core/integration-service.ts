@@ -4,7 +4,7 @@
  * so no code path can record an inflated status.
  */
 
-import type { SqlClient } from '../contracts/sql.ts';
+import type { AsyncSqlClient } from '../contracts/sql.ts';
 import type { Clock } from './clock.ts';
 import { systemClock } from './clock.ts';
 import type {
@@ -35,23 +35,23 @@ function rowToIntegration(row: Record<string, unknown>): IntegrationRecord {
 }
 
 export class IntegrationService {
-  #client: SqlClient;
+  #client: AsyncSqlClient;
   #clock: Clock;
 
-  constructor(deps: { client: SqlClient; clock?: Clock }) {
+  constructor(deps: { client: AsyncSqlClient; clock?: Clock }) {
     this.#client = deps.client;
     this.#clock = deps.clock ?? systemClock;
   }
 
   /** Inserts or replaces a component's evidence and recomputes its classification. */
-  record(
+  async record(
     component: string,
     evidence: IntegrationEvidence,
     notes: string | null = null,
-  ): IntegrationRecord {
+  ): Promise<IntegrationRecord> {
     const classification = classify(evidence);
     const now = this.#clock.now();
-    this.#client.run(
+    await this.#client.run(
       `INSERT INTO integrations (component, ui_status, backend_status, credential_status,
          verified_local, verified_staging, verified_production, classification, notes, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -78,28 +78,30 @@ export class IntegrationService {
         now,
       ],
     );
-    const stored = this.get(component);
+    const stored = await this.get(component);
     if (stored === undefined) throw new Error(`integration ${component} vanished after upsert`);
     return stored;
   }
 
-  get(component: string): IntegrationRecord | undefined {
-    const row = this.#client.get<Record<string, unknown>>(
+  async get(component: string): Promise<IntegrationRecord | undefined> {
+    const row = await this.#client.get<Record<string, unknown>>(
       `SELECT ${COLUMNS} FROM integrations WHERE component = ?`,
       [component],
     );
     return row === undefined ? undefined : rowToIntegration(row);
   }
 
-  list(): IntegrationRecord[] {
-    return this.#client
-      .all<Record<string, unknown>>(`SELECT ${COLUMNS} FROM integrations ORDER BY component`)
-      .map(rowToIntegration);
+  async list(): Promise<IntegrationRecord[]> {
+    const rows = await this.#client.all<Record<string, unknown>>(
+      `SELECT ${COLUMNS} FROM integrations ORDER BY component`,
+    );
+    return rows.map(rowToIntegration);
   }
 
   /** Components that must NOT be described as working to the operator. */
-  listUnverified(): IntegrationRecord[] {
-    return this.list().filter(
+  async listUnverified(): Promise<IntegrationRecord[]> {
+    const all = await this.list();
+    return all.filter(
       (record) => record.classification !== 'production_verified' && record.classification !== 'staging_verified',
     );
   }
