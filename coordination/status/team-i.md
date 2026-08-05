@@ -2,7 +2,7 @@
 
 **Agent:** team-i (I1–I6 combined)
 **Directory owned:** `packages/reliability/` (plus this status file)
-**Date:** 2026-08-04, revised 2026-08-05 (blocker B-18)
+**Date:** 2026-08-04, revised 2026-08-05 (blocker B-18, then the error-type audit)
 **Status:** implemented and locally verified against injected fakes — NOT verified against real infrastructure
 **Open blockers owned by Team I:** none. B-18 is CLOSED (see below).
 
@@ -24,7 +24,7 @@ duplicated here; every external effect goes through an injected interface.
 | File | Lines | Purpose |
 |---|---|---|
 | `circuit-breaker.ts` | 281 | Pure closed→open→half_open→closed machine: rolling failure window, cooldown, half-open trial capacity, success threshold, timeout-counts-as-failure |
-| `retry.ts` | 258 | Bounded retry: exponential backoff + injected jitter, attempt cap, total-deadline cap, failure classifier (auth/validation/policy/fatal never retried) |
+| `retry.ts` | 242 | Bounded retry: exponential backoff + injected jitter, attempt cap, total-deadline cap, failure classifier (auth/validation/policy/fatal never retried) |
 | `dead-letter.ts` | 264 | DLQ over `SqlClient`, idempotent on `EventEnvelope.idempotency_key`; enqueue / list / requeue / quarantine, auto-quarantine past the requeue limit |
 | `health.ts` | 298 | postgres + litellm + n8n + openclaw + task-service + disk/RAM/queue-depth, parallel with per-check timeout, named WARN/CRITICAL thresholds, emits `health.check` |
 | `health-endpoints.ts` | 138 | **B-18 fix.** One base URL per HTTP component: validation, env resolution, explicit loopback helper. No shared host, no silent default |
@@ -34,12 +34,12 @@ duplicated here; every external effect goes through an injected interface.
 | `update-pipeline.ts` | 299 | detect → notes → snapshot → staging → 3 gates in parallel → compare → **operator promotion** → production → monitor → auto-rollback. Floating tags rejected |
 | `rollback.ts` | 248 | Image / config / database rollback with an explicit data-loss boundary; database rollback refused without operator acknowledgement; post-rollback health verification |
 | `backup-verify.ts` | 253 | Backup freshness, checksum shape, truncation ratio, restore-drill overdue detection; emits `backup.completed` / `restore.tested` |
-| `timing.ts` | 87 | Injectable `Clock` + `TimerFactory`, `withTimeout`, `TimeoutError` |
+| `timing.ts` | 87 | Injectable `Clock` + `TimerFactory`, `withTimeout`, `TimeoutError` (now has its own `timing.test.ts`) |
 | `event.ts` | 50 | `EventEnvelope` construction for reliability emissions |
 | `sqlite-client.ts` | 71 | `SqlClient` adapter over `node:sqlite` for local dev + durability tests |
 | `fakes.ts` | 108 | `manualClock`, `recordingTimer`, `immediateTimer`, `neverTimer`, scripted fns |
 | `index.ts` | 20 | Public barrel for other teams |
-| 11 × `*.test.ts` | 2 845 | 134 deterministic tests, no real sleeps |
+| 13 × `*.test.ts` | 2 993 | 140 deterministic tests, no real sleeps |
 
 **Contracts consumed (read-only, unmodified):** `events.ts` (EventEnvelope, EVENT_TYPES),
 `budget.ts` (BUDGET, BudgetState, BudgetVerdict), `task.ts` (TaskState), `sql.ts`
@@ -143,6 +143,104 @@ pre-existing health test was kept as-is; none was weakened. The two fixtures in 
 that construct `HealthDeps` (`health.test.ts`, `failure-injection.test.ts`) gained
 `endpoints: loopbackEndpoints()` — a fixture addition, not an assertion change.
 
+## Error-type coverage audit — outcome
+
+Raised by the Program Director after a repo-wide type-check pass: `RetryExhaustedError` in
+`retry.ts` had **no test coverage at all**, and its `cause` property had just changed
+(it needed an `override` modifier, since it narrowed the optional `Error.cause` to a value the
+class always set), verified only by a manual smoke test.
+
+### What the audit found, before writing anything
+
+`grep -rn RetryExhaustedError packages/ tests/` returned only its own declaration. **Nothing
+constructed it.** `runWithRetry` returns a `RetryOutcome` and every caller — including
+`supervisor.ts`, the only in-repo consumer — inspects `outcome.ok`. The description of the
+class as "the public throw-path of the retry module" did not match the code; it was exported
+but unreachable. Team I reported that rather than writing six tests against a description of
+the world, and asked for a decision instead of inventing an `unwrapOrThrow` API.
+
+### Decision: DELETED (Program Director, 2026-08-05)
+
+`RetryExhaustedError` and its export are removed from `retry.ts`. No throwing helper was
+added. Recorded reasoning:
+
+- The result-type (`RetryOutcome`) is the module's established idiom and is used consistently.
+- A throwing helper would introduce a **second** error-handling idiom for the same operation,
+  so every future caller would face a choice with no principle behind it, and the two paths
+  would drift.
+- Nothing has ever wanted the throwing form in the entire build.
+- Monorepo, no external consumers — there is no compatibility argument for keeping it.
+- Dead exported code is worse than absent code: it looks like an intended API, so someone
+  eventually adopts it, and then the second idiom becomes load-bearing.
+
+### Why the test count went DOWN — 145 to 140
+
+This is a **correct reduction, not lost coverage.** Read it as such.
+
+| Change | Δ |
+|---|---|
+| Six `RetryExhaustedError` tests deleted along with the class they covered | −6 |
+| One new supervisor test (`a restart failing with a NON-retryable class is not retried`) | +1 |
+| **Net** | **−5** |
+
+The six deleted tests were written, passed, and were validated against five positive controls
+before the delete decision — they were good tests of code that no longer exists. Keeping them
+would have required keeping the class alive, which is exactly the outcome the decision
+rejects. `retry.ts` went 259 → 242 lines; `retry.test.ts` went 377 → 212.
+
+**The five `TimeoutError` tests in `timing.test.ts` are kept.** That type is genuinely used,
+and the finding they encode is a real result: `isTimeoutError` is stricter than the
+`{ name: 'TimeoutError' }` shape-match that `circuit-breaker.test.ts` relies on, so a
+look-alike `Error` would satisfy that assertion and be correctly rejected by the guard.
+
+### RestartFailedError — pinned behaviourally, still not exported
+
+`RestartFailedError` (`supervisor.ts`) is module-private and was not exported to make it
+testable: changing the public surface to suit a test is backwards. Its
+`failure_class = 'retryable'` field is what makes `defaultClassify` treat a failed restart as
+retryable, and therefore what makes bounded restart work at all. Two probes established what
+was actually covered before anything was added:
+
+| Probe | Patch to `supervisor.ts` | Result |
+|---|---|---|
+| 1 | delete the `failure_class` field entirely | **0 tests failed** |
+| 2 | change the field to a non-retryable class (`'fatal'`) | **3 tests failed** |
+
+Probe 1 is the interesting one, and it is worth recording honestly: **the field cannot be
+pinned against deletion by any behavioural test.** With the field gone, `defaultClassify`
+falls back to message heuristics, and `"<component> still unhealthy after restart attempt N"`
+contains no non-retryable trigger word, so it classifies as `retryable` anyway — identical
+behaviour. The field is defensive documentation that happens to agree with the classifier
+default. It is still worth keeping (it survives a future change to the classifier's default or
+to the message), but no test can distinguish its presence from its absence, and Team I did not
+manufacture one that pretends to.
+
+Probe 2 shows a **wrong** class is already caught by three existing tests. So:
+
+- *"A restart which throws is retried up to the bound and then escalates"* — **already
+  covered, genuinely rather than incidentally**, as probe 2 demonstrates. Changed nothing.
+- *"A restart failing with a non-retryable class is not retried"* — **was not covered at
+  all.** Every existing restart-failure test threw something the classifier calls retryable,
+  so the other branch had never executed. One test added: an orchestrator auth rejection is
+  attempted exactly once, sleeps no backoff, is never probed, and still escalates with
+  `stop_reason: "non_retryable"` and a reason that does not imply the cap was reached.
+  Retrying an auth refusal cannot help; it burns the restart budget and delays the escalation
+  the operator actually needs.
+
+### Positive controls — proof the surviving tests can fail
+
+| Control | Patch | Result |
+|---|---|---|
+| D | `TimeoutError` never assigns `this.label` | **2 failed, 3 passed** |
+| E | `isTimeoutError` downgraded to a `name === 'TimeoutError'` check | **1 failed, 4 passed** |
+| F | `isRetryable` returns true for every class | **1 failed, 6 passed** — the new supervisor test |
+| G | `RestartFailedError` classified `'fatal'` | **3 failed, 4 passed** — bounded restart breaks |
+
+(Controls A–C validated the six `RetryExhaustedError` tests before they were deleted with the
+class; they are recorded in the previous revision of this file.) All patches were reverted and
+every touched source file confirmed byte-identical to the verified build via `diff -q` before
+the runs below.
+
 ## Key design decisions
 
 1. **Time is always injected.** No component reads `Date.now()` directly and no test
@@ -167,218 +265,196 @@ Every block below is pasted from a captured run on 2026-08-05. Counts are not ha
 
 ### 1. Team I package — `node --test "packages/reliability/**/*.test.ts"`
 
-Exit code: `0` — 134/134 passing (was 123 before B-18; +11 new).
+Exit code: `0` — 140/140 passing. History: 123 before B-18 → 134 after B-18 (+11) →
+145 with the error-coverage work (+11) → 140 after the `RetryExhaustedError` deletion
+(−6) and the new supervisor test (+1). The drop is explained above and is intentional.
 
 #### VERBATIM output
 
 ```
-✔ no manifest at all is reported as missing (5.841458ms)
-✔ a fresh backup with a recent successful drill is ok (26.023083ms)
-✔ an untested backup is NOT treated as a working backup (0.902542ms)
-✔ a failed restore drill does not count as tested (0.854792ms)
-✔ an overdue restore drill is reported as untested (1.328292ms)
-✔ a backup older than the freshness limit is stale (0.949417ms)
-✔ an implausibly small dump is suspect (0.646417ms)
-✔ a malformed checksum is suspect (0.555208ms)
-✔ a silently truncated backup is caught by the size-ratio floor (0.646208ms)
-✔ a modest size decrease is accepted (0.776917ms)
-✔ backup.completed and restore.tested events match the frozen contract (0.57925ms)
-✔ re-recording the same manifest id upserts instead of duplicating (0.874833ms)
-✔ verdicts are per target (7.543917ms)
-✔ an ordinary routine task inside every limit is allowed (1.254209ms)
-✔ the MONTHLY hard stop BLOCKS rather than warns (0.498125ms)
-✔ a job that would cross the hard stop is blocked before it runs (1.097417ms)
-✔ the hard stop still permits read-only status reads (0.196375ms)
-✔ emergency stop blocks new spending work (0.191375ms)
-✔ premium is refused by default and allowed only when explicitly enabled (0.157166ms)
-✔ iteration, execution-time and context caps each block (0.217791ms)
-✔ concurrent expensive job cap blocks a second heavy job but not a routine one (0.134583ms)
-✔ per-task target overruns warn rather than block (0.227125ms)
-✔ monthly and daily warning thresholds warn (0.2525ms)
-✔ blocking conditions are evaluated before warning conditions (0.130625ms)
-✔ verdicts are frozen (0.421875ms)
-✔ a runaway loop repeating the same failing action is quarantined, not retried (0.568125ms)
-✔ different failing actions are not a loop (0.145417ms)
-✔ a success breaks the failure streak (0.175125ms)
-✔ exceeding the iteration cap quarantines even without repeats (0.203666ms)
-✔ recordAction is immutable and bounds its history (0.185042ms)
-✔ fingerprints are stable across key ordering but differ on values (0.187333ms)
-✔ starts closed and admits calls (1.164625ms)
-✔ opens exactly at the failure threshold (0.3365ms)
-✔ failures outside the rolling window do not accumulate (0.981833ms)
-✔ rejects fast while open WITHOUT calling downstream (2.129125ms)
-✔ transitions to half_open after the cooldown elapses (0.616292ms)
-✔ one failure in half_open re-opens and restarts the cooldown (0.252459ms)
-✔ half_open rejects a second concurrent trial beyond capacity (0.159125ms)
-✔ N successes in half_open close the breaker (0.181416ms)
-✔ a timed-out call counts as a failure and can open the breaker (6.9605ms)
-✔ a success in closed state prunes aged failures and keeps the breaker closed (0.317ms)
-✔ trip() forces open and reset() returns to a clean closed state (0.286625ms)
-✔ snapshots are frozen so callers cannot mutate breaker state (0.197625ms)
-✔ enqueue stores the full payload, attempt count and reason (20.288958ms)
-✔ is idempotent on idempotency_key: a replayed failure creates no duplicate (1.541875ms)
-✔ a burst of ten identical replays still yields one dead letter (1.751417ms)
-✔ distinct idempotency keys create distinct dead letters (1.076416ms)
-✔ requeue path: requeue twice, then the third attempt quarantines (7.067292ms)
-✔ a quarantined letter cannot be requeued again (4.220209ms)
-✔ explicit quarantine records the operator reason (10.950125ms)
-✔ missing ids are reported, not thrown (2.908583ms)
-✔ list filters by status and honours the limit (2.796792ms)
-✔ dead letters survive a database reopen (6.255833ms)
-✔ intake is open before any stop is engaged (4.748459ms)
-✔ only risky, still-cancellable in-flight work is marked (0.228958ms)
-✔ stop refuses new intake, still serves reads, and marks risky work (3.07275ms)
-✔ emergency.stop event matches the frozen envelope contract (0.67525ms)
-✔ engaging twice is safe and reports already_stopped (0.814417ms)
-✔ resume restores intake, releases marks and emits emergency.resume (0.929541ms)
-✔ resume on an already-running system reports resumed=false (0.440375ms)
-✔ FULL CYCLE: stop -> process restart -> status readable -> resume (7.619083ms)
-✔ provider outage: retry, breaker opens, dead letter, then recovery (7.563167ms)
-✔ duplicate event delivery causes exactly one side effect (1.707792ms)
-✔ a critical component escalates when bounded restarts do not fix it (2.541541ms)
-✔ a stopped system refuses spending work but still answers status (1.449583ms)
-✔ B-18: each component is probed with ITS OWN base URL, not one shared host (20.950875ms)
-✔ B-18: a per-host failure is attributed to the component that owns that host (4.600459ms)
-✔ a missing URL makes that component critical and names the missing env var (1.145709ms)
-✔ an empty or whitespace-only URL is treated as missing, not as a valid base (0.167834ms)
-✔ a malformed URL is critical and names the env var, and is never probed (0.8835ms)
-✔ a non-http scheme and an embedded credential are both refused (0.310792ms)
-✔ with NO endpoints at all every HTTP component is critical and nothing is probed (0.883375ms)
-✔ a trailing slash on the base URL does not double the separator (0.146292ms)
-✔ loopbackEndpoints derives every port from the frozen SERVICE_PORTS contract (0.168584ms)
-✔ resolveHealthEndpoints reads exactly the env names declared in .env.example (0.725125ms)
-✔ the litellm probe never uses the billable bare /health path (0.330833ms)
-✔ threshold classification uses the named constants (3.136167ms)
-✔ aggregate is critical-dominant then degraded-dominant (0.285042ms)
-✔ all components healthy yields an overall healthy report (5.417583ms)
-✔ HTTP checks target the ports from the frozen SERVICE_PORTS contract (2.156416ms)
-✔ a single hung check does NOT hang the aggregate (1.736375ms)
-✔ a hung host-metrics reader marks all three host components critical (2.073291ms)
-✔ a non-2xx HTTP response is critical and carries the status code (1.071709ms)
-✔ a throwing check becomes critical rather than rejecting the report (3.033125ms)
-✔ a slow-but-successful response is degraded, not critical (0.957833ms)
-✔ host thresholds drive degraded and critical states (9.628833ms)
-✔ postgres check fails closed when no SqlClient is supplied (0.592834ms)
-✔ postgres check passes against a real SELECT 1 (0.712916ms)
-✔ health.check event matches the frozen envelope contract (0.865417ms)
-✔ reports are frozen (0.914375ms)
-✔ succeeds on the 3rd attempt (7.905209ms)
-✔ backoff delays follow the expected exponential sequence (2.525792ms)
-✔ gives up at the attempt cap (1.049708ms)
-✔ respects the total deadline even when attempts remain (0.750125ms)
-✔ never retries a non-retryable class (0.581417ms)
-✔ classifier recognises auth, validation and policy failures without annotation (0.316209ms)
-✔ timeouts and rate limits ARE retryable (0.130833ms)
-✔ a timeout is retried and can still succeed (0.230167ms)
-✔ backoff is capped by max_delay_ms (0.163708ms)
-✔ jitter stays inside +/- jitter_ratio and is centred on the base delay (0.492542ms)
-✔ jitter is actually applied to the waits the timer sees (0.35725ms)
-✔ outcome delays array is frozen (2.328708ms)
-✔ image + config rollback is described as non-lossy (0.918875ms)
-✔ a database point-in-time restore states the real data-loss window (0.152083ms)
-✔ an unbounded loss window is reported as UNKNOWN, never as zero (0.109125ms)
-✔ forward_fix is described as non-lossy but still needing review (0.101834ms)
-✔ image and config rollback completes and verifies health (0.951791ms)
-✔ a database rollback is REFUSED without an explicit operator acknowledgement (0.153083ms)
-✔ an acknowledged database restore proceeds and carries the loss statement (0.167208ms)
-✔ forward_fix runs the migration and never touches a backup (0.137834ms)
-✔ post-rollback health failure is reported and opens an incident (1.358334ms)
-✔ a throwing health probe is treated as unverified, not as healthy (0.498959ms)
-✔ a failing rollback step aborts the remaining scopes (0.276709ms)
-✔ incomplete plans are refused rather than half-applied (0.32625ms)
-✔ outcomes are frozen (0.458667ms)
-✔ a healthy component is never restarted (0.968667ms)
-✔ component crash -> bounded restart -> recovery on the 2nd attempt (2.322542ms)
-✔ component crash -> restarts exhausted -> ESCALATION via incident.opened (0.323708ms)
-✔ restart backoff follows the configured sequence and never sleeps for real (0.208542ms)
-✔ a restart that throws still escalates rather than looping forever (0.267ms)
-✔ outcomes are frozen (0.398542ms)
-✔ isPinnedVersion accepts digests and semver, rejects every floating tag (1.831875ms)
-✔ imageRefIsPinned rejects untagged and floating image references (0.189959ms)
-✔ a floating-tag update is REJECTED before any snapshot or deploy happens (1.152208ms)
-✔ a floating image ref with a pinned version is still rejected (0.209583ms)
-✔ validateProposal rejects a no-op upgrade (0.122459ms)
-✔ happy path walks every stage in order and completes (0.355208ms)
-✔ the three staging gates run in parallel, not sequentially (0.409167ms)
-✔ a failed security gate refuses production and never asks for promotion (0.185209ms)
-✔ all gates green is NOT enough: production requires operator promotion (0.186042ms)
-✔ AUTO-ROLLBACK fires when the post-deploy health check fails (0.405625ms)
-✔ a failed production deploy also auto-rolls back (0.224417ms)
-✔ a failed staging deploy stops the pipeline and leaves production alone (0.1515ms)
-✔ runs are frozen (0.384041ms)
-ℹ tests 134
+✔ no manifest at all is reported as missing (3.571875ms)
+✔ a fresh backup with a recent successful drill is ok (20.347ms)
+✔ an untested backup is NOT treated as a working backup (0.881209ms)
+✔ a failed restore drill does not count as tested (0.737708ms)
+✔ an overdue restore drill is reported as untested (1.127958ms)
+✔ a backup older than the freshness limit is stale (0.7785ms)
+✔ an implausibly small dump is suspect (0.588125ms)
+✔ a malformed checksum is suspect (0.600666ms)
+✔ a silently truncated backup is caught by the size-ratio floor (0.681333ms)
+✔ a modest size decrease is accepted (0.792625ms)
+✔ backup.completed and restore.tested events match the frozen contract (0.590417ms)
+✔ re-recording the same manifest id upserts instead of duplicating (2.119542ms)
+✔ verdicts are per target (17.15225ms)
+✔ an ordinary routine task inside every limit is allowed (2.2325ms)
+✔ the MONTHLY hard stop BLOCKS rather than warns (0.270125ms)
+✔ a job that would cross the hard stop is blocked before it runs (2.039417ms)
+✔ the hard stop still permits read-only status reads (0.273291ms)
+✔ emergency stop blocks new spending work (0.172042ms)
+✔ premium is refused by default and allowed only when explicitly enabled (0.171542ms)
+✔ iteration, execution-time and context caps each block (0.239708ms)
+✔ concurrent expensive job cap blocks a second heavy job but not a routine one (0.381667ms)
+✔ per-task target overruns warn rather than block (0.458084ms)
+✔ monthly and daily warning thresholds warn (0.421833ms)
+✔ blocking conditions are evaluated before warning conditions (0.178083ms)
+✔ verdicts are frozen (11.645625ms)
+✔ a runaway loop repeating the same failing action is quarantined, not retried (17.13525ms)
+✔ different failing actions are not a loop (0.203375ms)
+✔ a success breaks the failure streak (0.205333ms)
+✔ exceeding the iteration cap quarantines even without repeats (0.340167ms)
+✔ recordAction is immutable and bounds its history (0.19425ms)
+✔ fingerprints are stable across key ordering but differ on values (0.415458ms)
+✔ starts closed and admits calls (0.992584ms)
+✔ opens exactly at the failure threshold (0.262875ms)
+✔ failures outside the rolling window do not accumulate (11.977666ms)
+✔ rejects fast while open WITHOUT calling downstream (3.414125ms)
+✔ transitions to half_open after the cooldown elapses (0.722333ms)
+✔ one failure in half_open re-opens and restarts the cooldown (0.298041ms)
+✔ half_open rejects a second concurrent trial beyond capacity (0.188041ms)
+✔ N successes in half_open close the breaker (0.273459ms)
+✔ a timed-out call counts as a failure and can open the breaker (0.724083ms)
+✔ a success in closed state prunes aged failures and keeps the breaker closed (0.354417ms)
+✔ trip() forces open and reset() returns to a clean closed state (0.224583ms)
+✔ snapshots are frozen so callers cannot mutate breaker state (0.438958ms)
+✔ enqueue stores the full payload, attempt count and reason (11.989833ms)
+✔ is idempotent on idempotency_key: a replayed failure creates no duplicate (1.131875ms)
+✔ a burst of ten identical replays still yields one dead letter (1.854625ms)
+✔ distinct idempotency keys create distinct dead letters (0.887292ms)
+✔ requeue path: requeue twice, then the third attempt quarantines (1.044667ms)
+✔ a quarantined letter cannot be requeued again (17.598625ms)
+✔ explicit quarantine records the operator reason (1.764458ms)
+✔ missing ids are reported, not thrown (2.577333ms)
+✔ list filters by status and honours the limit (3.801166ms)
+✔ dead letters survive a database reopen (7.601ms)
+✔ intake is open before any stop is engaged (3.514959ms)
+✔ only risky, still-cancellable in-flight work is marked (0.305791ms)
+✔ stop refuses new intake, still serves reads, and marks risky work (8.210083ms)
+✔ emergency.stop event matches the frozen envelope contract (0.90275ms)
+✔ engaging twice is safe and reports already_stopped (1.00975ms)
+✔ resume restores intake, releases marks and emits emergency.resume (1.625709ms)
+✔ resume on an already-running system reports resumed=false (0.744833ms)
+✔ FULL CYCLE: stop -> process restart -> status readable -> resume (11.932709ms)
+✔ provider outage: retry, breaker opens, dead letter, then recovery (8.771333ms)
+✔ duplicate event delivery causes exactly one side effect (1.368125ms)
+✔ a critical component escalates when bounded restarts do not fix it (2.431166ms)
+✔ a stopped system refuses spending work but still answers status (3.520917ms)
+✔ B-18: each component is probed with ITS OWN base URL, not one shared host (9.8465ms)
+✔ B-18: a per-host failure is attributed to the component that owns that host (1.207041ms)
+✔ a missing URL makes that component critical and names the missing env var (1.63475ms)
+✔ an empty or whitespace-only URL is treated as missing, not as a valid base (0.2645ms)
+✔ a malformed URL is critical and names the env var, and is never probed (1.14575ms)
+✔ a non-http scheme and an embedded credential are both refused (0.4535ms)
+✔ with NO endpoints at all every HTTP component is critical and nothing is probed (1.490583ms)
+✔ a trailing slash on the base URL does not double the separator (0.259833ms)
+✔ loopbackEndpoints derives every port from the frozen SERVICE_PORTS contract (0.211125ms)
+✔ resolveHealthEndpoints reads exactly the env names declared in .env.example (1.214875ms)
+✔ the litellm probe never uses the billable bare /health path (0.316708ms)
+✔ threshold classification uses the named constants (12.992292ms)
+✔ aggregate is critical-dominant then degraded-dominant (1.938625ms)
+✔ all components healthy yields an overall healthy report (9.924875ms)
+✔ HTTP checks target the ports from the frozen SERVICE_PORTS contract (0.829917ms)
+✔ a single hung check does NOT hang the aggregate (1.150167ms)
+✔ a hung host-metrics reader marks all three host components critical (1.266167ms)
+✔ a non-2xx HTTP response is critical and carries the status code (0.604166ms)
+✔ a throwing check becomes critical rather than rejecting the report (0.469709ms)
+✔ a slow-but-successful response is degraded, not critical (0.472291ms)
+✔ host thresholds drive degraded and critical states (0.7965ms)
+✔ postgres check fails closed when no SqlClient is supplied (0.267125ms)
+✔ postgres check passes against a real SELECT 1 (0.367584ms)
+✔ health.check event matches the frozen envelope contract (0.483583ms)
+✔ reports are frozen (1.107ms)
+✔ succeeds on the 3rd attempt (13.144416ms)
+✔ backoff delays follow the expected exponential sequence (0.376833ms)
+✔ gives up at the attempt cap (0.368083ms)
+✔ respects the total deadline even when attempts remain (0.33175ms)
+✔ never retries a non-retryable class (0.337125ms)
+✔ classifier recognises auth, validation and policy failures without annotation (0.23375ms)
+✔ timeouts and rate limits ARE retryable (0.316042ms)
+✔ a timeout is retried and can still succeed (0.501958ms)
+✔ backoff is capped by max_delay_ms (0.477625ms)
+✔ jitter stays inside +/- jitter_ratio and is centred on the base delay (0.334625ms)
+✔ jitter is actually applied to the waits the timer sees (0.569667ms)
+✔ outcome delays array is frozen (0.521083ms)
+✔ image + config rollback is described as non-lossy (1.08175ms)
+✔ a database point-in-time restore states the real data-loss window (0.182958ms)
+✔ an unbounded loss window is reported as UNKNOWN, never as zero (0.131084ms)
+✔ forward_fix is described as non-lossy but still needing review (0.117958ms)
+✔ image and config rollback completes and verifies health (1.12525ms)
+✔ a database rollback is REFUSED without an explicit operator acknowledgement (0.179375ms)
+✔ an acknowledged database restore proceeds and carries the loss statement (0.194917ms)
+✔ forward_fix runs the migration and never touches a backup (0.166583ms)
+✔ post-rollback health failure is reported and opens an incident (2.112083ms)
+✔ a throwing health probe is treated as unverified, not as healthy (0.447333ms)
+✔ a failing rollback step aborts the remaining scopes (0.297458ms)
+✔ incomplete plans are refused rather than half-applied (0.246166ms)
+✔ outcomes are frozen (0.486833ms)
+✔ a healthy component is never restarted (1.207292ms)
+✔ component crash -> bounded restart -> recovery on the 2nd attempt (2.443ms)
+✔ component crash -> restarts exhausted -> ESCALATION via incident.opened (0.329125ms)
+✔ restart backoff follows the configured sequence and never sleeps for real (0.223416ms)
+✔ a restart that throws still escalates rather than looping forever (0.32175ms)
+✔ a restart failing with a NON-retryable class is not retried (0.234083ms)
+✔ outcomes are frozen (0.425791ms)
+✔ TimeoutError carries its label and timeout, and is a real Error (0.924958ms)
+✔ isTimeoutError is stricter than a name check (0.29675ms)
+✔ withTimeout rejects with a real TimeoutError carrying the label and budget (0.978917ms)
+✔ withTimeout resolves the work and still cancels the timer (0.160583ms)
+✔ a rejecting operation propagates its own error, not a TimeoutError (0.19575ms)
+✔ isPinnedVersion accepts digests and semver, rejects every floating tag (2.035167ms)
+✔ imageRefIsPinned rejects untagged and floating image references (0.212875ms)
+✔ a floating-tag update is REJECTED before any snapshot or deploy happens (1.282375ms)
+✔ a floating image ref with a pinned version is still rejected (0.23175ms)
+✔ validateProposal rejects a no-op upgrade (0.134959ms)
+✔ happy path walks every stage in order and completes (0.427ms)
+✔ the three staging gates run in parallel, not sequentially (0.476083ms)
+✔ a failed security gate refuses production and never asks for promotion (0.219875ms)
+✔ all gates green is NOT enough: production requires operator promotion (0.231792ms)
+✔ AUTO-ROLLBACK fires when the post-deploy health check fails (0.493291ms)
+✔ a failed production deploy also auto-rolls back (0.266ms)
+✔ a failed staging deploy stops the pipeline and leaves production alone (0.197416ms)
+✔ runs are frozen (0.463458ms)
+ℹ tests 140
 ℹ suites 0
-ℹ pass 134
+ℹ pass 140
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 395.208083
+ℹ duration_ms 403.5295
 ```
 
 ### 2. Whole repository — `node --test "packages/**/*.test.ts" "tests/**/*.test.ts"`
 
-Exit code: `1` — 884/886 passing, 2 failing. **Neither failure is in
-`packages/reliability/`**; both are the same stale Team J fixture, detailed under "Consumer
-breakage" below. Baseline before this change was 874/874 (the repo total moved during the
-session because other teams were committing in parallel).
+Exit code: `0` — 928/928 passing, 0 failing.
 
-#### VERBATIM summary and failures
+#### VERBATIM summary
 
 ```
-ℹ tests 886
+ℹ tests 928
 ℹ suites 0
-ℹ pass 884
-ℹ fail 2
+ℹ pass 928
+ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 3337.068083
-
-✖ failing tests:
-
-test at tests/redteam/j3-failure-injection.test.ts:270:1
-✖ J3: an HTTP dependency that never responds does not hang the health aggregate (8.106125ms)
-  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /no response within/. Input:
-  
-  'litellm endpoint not configured: LITELLM_BASE_URL is unset or empty'
-  
-      at TestContext.<anonymous> (file:///Users/mkazi/AI%20Automation%20July/mk-ai-org/tests/redteam/j3-failure-injection.test.ts:284:12)
-      at async Test.run (node:internal/test_runner/test:1389:7)
-      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7) {
-    generatedMessage: true,
-    code: 'ERR_ASSERTION',
-    actual: 'litellm endpoint not configured: LITELLM_BASE_URL is unset or empty',
-    expected: /no response within/,
-    operator: 'match',
-    diff: 'simple'
-  }
-
-test at tests/redteam/j3-failure-injection.test.ts:291:1
-✖ J3: host metrics that never resolve do not hang the aggregate either (1.156584ms)
-  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
-  + actual - expected
-  
-  + 'critical'
-  - 'healthy'
-  
-      at TestContext.<anonymous> (file:///Users/mkazi/AI%20Automation%20July/mk-ai-org/tests/redteam/j3-failure-injection.test.ts:300:10)
-      at async Test.run (node:internal/test_runner/test:1389:7)
-      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7) {
-    generatedMessage: true,
-    code: 'ERR_ASSERTION',
-    actual: 'critical',
-    expected: 'healthy',
-    operator: 'strictEqual',
-    diff: 'simple'
-  }
+ℹ duration_ms 3259.026875
 ```
 
-### 3. Gate scanners
+### 3. Type check — repo-wide
+
+```
+$ "$TC/node_modules/.bin/tsc" --noEmit --typeRoots "$TC/node_modules/@types"
+$ echo $?
+0
+```
+
+Zero errors, zero bytes of output. No `npm install` was run in the repo and TypeScript was not
+added to `package.json` — the checker lives entirely in the scratchpad harness.
+
+### 4. Gate scanners
 
 ```
 $ node scripts/scan-prohibited-providers.ts
-scanned 191 file(s), excluded 6 path(s) by policy, skipped 0
+scanned 199 file(s), excluded 6 path(s) by policy, skipped 0
 PASS: no prohibited provider references found
 $ echo $?
 0
@@ -389,55 +465,24 @@ $ echo $?
 0
 ```
 
-Both exit 0 with no exclusion added. The scanners' ability to fail is proven by the repo's own
-scanner self-tests (`tests/scripts/scan-secrets.test.ts`), which pass in run 2 above.
+Both exit 0 with no exclusion added.
 
-### Consumer breakage — reported, NOT edited
+### Consumer breakage
 
-**1. `tests/redteam/j3-failure-injection.test.ts` (Team J) — caused by this change.**
-Their local `healthDeps()` helper predates B-18 and supplies no `endpoints`. Under the new
-fail-loud rule its four HTTP components correctly report "endpoint not configured", so two
-assertions that expected them healthy or timing out now fail:
-
-- `J3: an HTTP dependency that never responds does not hang the health aggregate`
-- `J3: host metrics that never resolve do not hang the aggregate either`
-
-*Fix, for Team J to apply to their own file:* add one line to their `healthDeps()` literal —
-`endpoints: loopbackEndpoints(),` — and import `loopbackEndpoints` from
-`packages/reliability/index.ts`. Team I verified this restores both assertions by running a
-standalone copy of their two tests with that single line added (2/2 pass); their file was not
-touched.
-
-**2. `packages/task-service/control.ts` `healthReport()` — runtime consequence, no test
-failure.** It also calls `runHealthChecks` without `endpoints`. Its tests still pass — they
-only assert `/health` returns 200 with a non-empty component list — but at runtime all four
-HTTP components will now report critical with "endpoint not configured" until the service
-passes `resolveHealthEndpoints(process.env)` (or `loopbackEndpoints()` on a single box). That
-is the intended fail-loud behaviour, and it is the wiring the reporter of B-18 asked for.
-`endpoints` is a required property, so a `tsc` pass would flag both call sites; this repo has
-no type-check step, only type stripping.
-
-One related sharp edge for the task-service owner, not fixed here because it is their file:
-`createSelfAwareFetch` in `packages/task-service/probes.ts` detects the self target by
-comparing `new URL(url).port` to `SERVICE_PORTS.task_service`. If `TASK_SERVICE_BASE_URL` is
-ever set without an explicit port (`https://tasks.example.com`), `parsed.port` is `''`, the
-self short-circuit misses, and `/health` calls its own `/health`.
-
-*Recorded for anyone comparing intermediate runs:* a third failure —
-`packages/telegram/dispatcher.test.ts`, an undefined approval token reaching
-`isWellFormedApprovalToken` — appeared partway through this session from a concurrent edit in
-`packages/telegram/`, unrelated to this package (no telegram or core file imports
-`packages/reliability/`). Its owner resolved it before the final run above.
+None outstanding. Both B-18 consumer issues were fixed by the teams that own the files (Team J
+applied the `endpoints: loopbackEndpoints()` fixture line; task-service now resolves endpoints
+in `config.ts` and threads them through `wiring.ts`, and also fixed the `createSelfAwareFetch`
+origin-vs-port edge Team I flagged). The `RetryExhaustedError` deletion breaks nothing:
+`grep -rn RetryExhaustedError packages/ tests/ scripts/` returns no code references.
 
 ### Constraint checks
 
-- Every file in `packages/reliability/` is under 400 lines. `health.test.ts` reached 498 with
-  the new tests, so the B-18 suite was split into `health-endpoints.test.ts` (296) rather than
-  left over the limit; `health.test.ts` is back to 257. Largest source file:
-  `update-pipeline.ts` at 299, then `health.ts` at 298.
+- Every file in `packages/reliability/` is under 400 lines. Largest source file:
+  `update-pipeline.ts` at 299, then `health.ts` at 298; largest test file:
+  `health-endpoints.test.ts` at 296.
 - No `enum`, `namespace`, decorators or parameter properties (grep-verified clean).
 - All relative imports carry the `.ts` extension (grep-verified clean).
-- Zero npm dependencies; no `node_modules` exists. Only `node:test`,
+- Zero npm dependencies; no `node_modules` in the repo. Only `node:test`,
   `node:assert/strict`, `node:crypto`, `node:sqlite`, `node:fs`, `node:os`, `node:path`.
 
 ### Failure-injection scenarios proven (`failure-injection.test.ts`)
@@ -517,12 +562,9 @@ against injected fakes and an in-process SQLite database.
 
 None for Team I's own scope. B-18 is closed as a code defect. Downstream integration needs,
 from other owners:
-- **Team J** must add `endpoints: loopbackEndpoints()` to the `healthDeps()` fixture in
-  `tests/redteam/j3-failure-injection.test.ts` — 2 failing assertions until they do.
-- **task-service** must pass `resolveHealthEndpoints(process.env)` into `runHealthChecks`
-  from `packages/task-service/control.ts`, and the four `*_BASE_URL` names must be populated
-  in the deployed environment. Until then `/health` honestly reports the components as
-  unconfigured.
+- **Deployment owner** must populate `LITELLM_BASE_URL`, `N8N_BASE_URL`, `OPENCLAW_BASE_URL`
+  and `TASK_SERVICE_BASE_URL` in the deployed environment. The code now reads them correctly;
+  until they are set, `/health` honestly reports those components as unconfigured.
 - core / task-service must call `admitIntake` before accepting work and `evaluateBudget`
   before spending, and must persist the returned envelopes.
 - Team B's backup script must write a manifest row (`recordBackup`) and its restore drill
@@ -541,14 +583,11 @@ and the 123-test baseline — and restores the defect, so it is a rollback of la
 
 ## Handoff / next action
 
-1. Team J: one-line fixture fix in `tests/redteam/j3-failure-injection.test.ts` to take the
-   repo back to green.
-2. task-service: pass `resolveHealthEndpoints(process.env)` into `runHealthChecks` and populate
-   `LITELLM_BASE_URL` / `N8N_BASE_URL` / `OPENCLAW_BASE_URL` / `TASK_SERVICE_BASE_URL` in the
-   deployed environment.
-3. First time a real stack is up, hit each of the four probe paths by hand and record the
+1. Populate `LITELLM_BASE_URL` / `N8N_BASE_URL` / `OPENCLAW_BASE_URL` /
+   `TASK_SERVICE_BASE_URL` in the deployed environment. The task-service wiring is done.
+2. First time a real stack is up, hit each of the four probe paths by hand and record the
    status codes here. That — not this test suite — is what turns B-18 from "fixed in code" into
    "verified in the environment it exists for".
-4. Still outstanding from before: wire `admitIntake` + `evaluateBudget` into the task intake
+3. Still outstanding from before: wire `admitIntake` + `evaluateBudget` into the task intake
    path in core, and have Team B's backup and restore scripts record manifests and drills, then
    re-verify `verifyBackupPosture` against real manifests.

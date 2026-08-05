@@ -240,20 +240,3 @@ function fail<T>(
     reason,
   };
 }
-
-/** Convenience for callers that want a thrown error rather than an outcome object. */
-export class RetryExhaustedError extends Error {
-  readonly attempts: number;
-  readonly stop_reason: RetryStopReason;
-  readonly failure_class: FailureClass | null;
-  /** Narrows the optional `Error.cause` to a value this class always sets. */
-  override readonly cause: unknown;
-  constructor(outcome: RetryOutcome<unknown>) {
-    super(outcome.reason);
-    this.name = 'RetryExhaustedError';
-    this.attempts = outcome.attempts;
-    this.stop_reason = outcome.stop_reason;
-    this.failure_class = outcome.failure_class;
-    this.cause = outcome.error;
-  }
-}

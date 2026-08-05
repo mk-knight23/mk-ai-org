@@ -10,6 +10,7 @@ interface Harness {
   readonly deps: RecoveryDeps;
   readonly restarts: () => number;
   readonly probes: () => number;
+  readonly delays: readonly number[];
 }
 
 function harness(
@@ -17,6 +18,8 @@ function harness(
     /** Probe returns true from this attempt onwards. 0 means never. */
     readonly healthyFromAttempt?: number;
     readonly restartThrows?: boolean;
+    /** Exact error the restart effect rejects with. Overrides restartThrows. */
+    readonly restartError?: Error;
   } = {},
 ): Harness {
   const clock = manualClock(1_700_000_000_000);
@@ -30,6 +33,7 @@ function harness(
     jitter: () => 0.5,
     restart: async () => {
       restarts += 1;
+      if (over.restartError !== undefined) throw over.restartError;
       if (over.restartThrows === true) throw new Error('container runtime refused to start');
     },
     probe: async () => {
@@ -39,7 +43,14 @@ function harness(
     },
     newId: sequentialIds('evt'),
   };
-  return { deps, restarts: () => restarts, probes: () => probes };
+  return { deps, restarts: () => restarts, probes: () => probes, delays: timer.delays };
+}
+
+/** Builds an error the retry classifier will place in a specific class. */
+function classified(message: string, cls: string): Error {
+  const err = new Error(message) as Error & { failure_class: string };
+  err.failure_class = cls;
+  return err;
 }
 
 test('a healthy component is never restarted', async () => {
@@ -111,6 +122,36 @@ test('a restart that throws still escalates rather than looping forever', async 
   assert.equal(h.restarts(), MAX_RESTART_ATTEMPTS);
   assert.equal(h.probes(), 0, 'a failed restart is not probed');
   assert.equal(out.event?.type, 'incident.opened');
+});
+
+test('a restart failing with a NON-retryable class is not retried', async () => {
+  // The gap this closes: every existing restart-failure test throws something the
+  // classifier calls retryable, so nothing proved the other branch. If the container
+  // runtime refuses for an auth reason, restarting it twice more cannot help — it burns
+  // the restart budget and delays the escalation the operator actually needs.
+  const h = harness({ restartError: classified('unauthorized: orchestrator token rejected', 'auth') });
+  const out = await recoverComponent(
+    'openclaw',
+    { alreadyHealthy: false, detail: 'container exited' },
+    h.deps,
+  );
+
+  assert.equal(h.restarts(), 1, 'a non-retryable restart failure was retried');
+  assert.ok(h.restarts() < MAX_RESTART_ATTEMPTS);
+  assert.deepEqual([...h.delays], [], 'a non-retryable failure still slept for backoff');
+  assert.equal(h.probes(), 0, 'a failed restart was probed anyway');
+
+  // It still escalates — refusing to retry must not mean refusing to tell anyone.
+  assert.equal(out.kind, 'escalated');
+  assert.equal(out.attempts, 1);
+  assert.equal(out.event?.type, 'incident.opened');
+  const payload = out.event?.payload as Record<string, unknown>;
+  assert.equal(payload.stop_reason, 'non_retryable');
+  assert.equal(payload.restart_attempts, 1);
+  assert.equal(payload.restart_cap, MAX_RESTART_ATTEMPTS);
+  // The reason must not imply the cap was reached.
+  assert.match(out.reason, /not recovered after 1 restart attempt\(s\)/);
+  assert.match(out.reason, /stop reason "non_retryable"/);
 });
 
 test('outcomes are frozen', async () => {
