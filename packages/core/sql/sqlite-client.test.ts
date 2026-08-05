@@ -88,7 +88,7 @@ test('transaction rolls back every write when fn throws', () => {
   client.run('INSERT INTO t (label) VALUES (?)', ['pre-existing']);
 
   // Act
-  assert.throws(
+  assert.throws( // sync-ok: SqliteClient is the synchronous client; its run/transaction return values, not promises
     () =>
       client.transaction(() => {
         client.run('INSERT INTO t (label) VALUES (?)', ['doomed-1']);
@@ -112,7 +112,7 @@ test('a nested transaction rolls back to its savepoint without losing the outer 
   // Act
   client.transaction(() => {
     client.run('INSERT INTO t (label) VALUES (?)', ['outer']);
-    assert.throws(
+    assert.throws( // sync-ok: SqliteClient is the synchronous client; its run/transaction return values, not promises
       () =>
         client.transaction(() => {
           client.run('INSERT INTO t (label) VALUES (?)', ['inner']);
@@ -148,7 +148,7 @@ test('foreign keys are enforced by default', () => {
   client.exec('CREATE TABLE child (id TEXT PRIMARY KEY, parent_id TEXT REFERENCES parent (id))');
 
   // Act / Assert
-  assert.throws(
+  assert.throws( // sync-ok: SqliteClient is the synchronous client; its run/transaction return values, not promises
     () => client.run('INSERT INTO child (id, parent_id) VALUES (?, ?)', ['c1', 'missing']),
     /FOREIGN KEY constraint failed/,
   );

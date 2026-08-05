@@ -237,17 +237,17 @@ test('J-04 (was LOW): detectOverrideClaims must catch expanded contractions and 
  * Part 1 proves the defence works when it IS supplied (so the mechanism is sound).
  * Part 2 is the failing assertion: the wired dispatcher path does not supply it.
  */
-test('J-05 control: verifyCallback DOES refuse a swapped payload when currentPayloadHash is supplied', () => {
+test('J-05 control: verifyCallback DOES refuse a swapped payload when currentPayloadHash is supplied', async () => {
   const token = 'T'.repeat(43);
   const approved = { commit: 'abc123', target: 'production' };
   const swapped = { commit: 'deadbeef', target: 'production' };
   const record = makeApprovalRecord({ token, payload: approved, requested_by: 'worker:opencode' });
 
-  const verdict = verifyCallback({
+  const verdict = await verifyCallback({
     callbackData: buildCallbackData('approve', token),
     actorUserId: TEST_OPERATOR,
     allowlist: [TEST_OPERATOR],
-    store: { findByTokenHash: (h) => (h === record.token_hash ? record : undefined) },
+    store: { findByTokenHash: async (h) => (h === record.token_hash ? record : undefined) },
     now: new Date(),
     currentPayloadHash: payloadHash(swapped),
   });

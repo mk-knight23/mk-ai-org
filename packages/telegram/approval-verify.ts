@@ -25,8 +25,17 @@ import { hashToken, parseCallbackData } from './approval-token.ts';
 import { isAuthorized } from './auth.ts';
 
 export interface ApprovalLookup {
-  /** Constant-time-safe lookup by sha256 hex of the presented token. */
-  readonly findByTokenHash: (tokenHash: string) => ApprovalRecord | undefined;
+  /**
+   * Constant-time-safe lookup by sha256 hex of the presented token.
+   *
+   * ASYNC BY NECESSITY, not by style. This was the last synchronous interface in the approval
+   * path, and while it stayed synchronous its only implementation had to take the synchronous
+   * `SqlClient` — which cannot be implemented against PostgreSQL. The practical consequence was
+   * that on the production database, inline-keyboard approval had no working lookup: the single
+   * control standing in front of every consequential action was the one part that would not run.
+   * See blocker B-10.
+   */
+  readonly findByTokenHash: (tokenHash: string) => Promise<ApprovalRecord | undefined>;
 }
 
 export interface VerifyDecisionInput {
@@ -66,11 +75,14 @@ export type CallbackVerification =
  * unknown, expired, re-used, payload-mismatched, unauthorized and self-approval
  * decisions, whichever surface they arrived on.
  *
- * Check order matches core's `ApprovalService.decide`: shape and cryptography
- * first, identity afterwards, so a bad token never becomes an oracle for who is
- * allowed to approve.
+ * Check order, stated to match what the code actually does: token SHAPE first, then actor
+ * identity, then the store lookup and the constant-time hash comparison. A malformed token is
+ * refused before it can probe the store at all, and a non-allowlisted actor is refused whatever
+ * token they present — so neither branch leaks which tokens exist. (An earlier version of this
+ * comment claimed cryptography ran before identity, which the code below has never done. The
+ * ordering is sound; the comment was not.)
  */
-export function verifyDecisionToken(input: VerifyDecisionInput): CallbackVerification {
+export async function verifyDecisionToken(input: VerifyDecisionInput): Promise<CallbackVerification> {
   // Shape, by core's definition. A malformed token is refused before it can be
   // used to probe the store at all.
   if (!isWellFormedApprovalToken(input.token)) return { ok: false, reason: 'token_mismatch' };
@@ -79,7 +91,7 @@ export function verifyDecisionToken(input: VerifyDecisionInput): CallbackVerific
     return { ok: false, reason: 'unauthorized_user' };
   }
 
-  const record = input.store.findByTokenHash(hashToken(input.token));
+  const record = await input.store.findByTokenHash(hashToken(input.token));
   if (record === undefined) return { ok: false, reason: 'not_found' };
 
   const expected = Buffer.from(record.token_hash, 'utf8');
@@ -113,7 +125,7 @@ export function verifyDecisionToken(input: VerifyDecisionInput): CallbackVerific
  * `token_mismatch` before the store is touched, so a tampered button cannot be
  * used to probe which tokens exist.
  */
-export function verifyCallback(input: VerifyCallbackInput): CallbackVerification {
+export async function verifyCallback(input: VerifyCallbackInput): Promise<CallbackVerification> {
   const parsed = parseCallbackData(input.callbackData);
   if (!parsed.ok) return { ok: false, reason: 'token_mismatch' };
 

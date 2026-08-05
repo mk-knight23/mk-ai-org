@@ -121,7 +121,7 @@ export async function authorizeDecision(
     store: deps.approvals,
   };
 
-  const identity = verifyDecisionToken({ ...base, now: deps.now() });
+  const identity = await verifyDecisionToken({ ...base, now: deps.now() });
   if (!identity.ok) return { ok: false, reason: identity.reason };
 
   if (input.expectedTaskId !== undefined && input.expectedTaskId !== identity.record.task_id) {
@@ -136,7 +136,7 @@ export async function authorizeDecision(
     return { ok: false, reason: 'payload_mismatch' };
   }
 
-  const verdict = verifyDecisionToken({ ...base, now: deps.now(), currentPayloadHash: currentHash });
+  const verdict = await verifyDecisionToken({ ...base, now: deps.now(), currentPayloadHash: currentHash });
   if (!verdict.ok) return { ok: false, reason: verdict.reason };
   return { ok: true, record: verdict.record };
 }

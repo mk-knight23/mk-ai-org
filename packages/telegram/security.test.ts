@@ -243,7 +243,7 @@ test('a requester can never approve their own request, through any path', async 
   const store = createInMemoryApprovalStore();
   store.put(makeApprovalRecord({ token, requested_by: TEST_OPERATOR }));
 
-  const direct = verifyCallback({
+  const direct = await verifyCallback({
     callbackData: buildCallbackData('approve', token),
     actorUserId: TEST_OPERATOR,
     allowlist: [TEST_OPERATOR],
@@ -262,11 +262,11 @@ test('a requester can never approve their own request, through any path', async 
   assert.equal(harness.tasks.controls().length, 0, 'a self-approval reached the task service');
 });
 
-test('an agent-issued approval token cannot be used by a non-allowlisted agent', () => {
+test('an agent-issued approval token cannot be used by a non-allowlisted agent', async () => {
   const token = generateApprovalToken();
   const store = createInMemoryApprovalStore();
   store.put(makeApprovalRecord({ token, requested_by: 'worker:opencode' }));
-  const verdict = verifyCallback({
+  const verdict = await verifyCallback({
     callbackData: buildCallbackData('approve', token),
     actorUserId: 'worker:opencode',
     allowlist: [TEST_OPERATOR],

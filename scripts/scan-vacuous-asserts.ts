@@ -25,10 +25,32 @@
  * a promise. The fix is `await assert.rejects(...)` / `await assert.doesNotReject(...)`, and for
  * the latter, an assertion afterwards that the write actually landed.
  *
- * DETECTION RULE, deliberately narrow to stay low-noise: flag `assert.throws(` or
- * `assert.doesNotThrow(` whose callback body calls an identifier that is `await`ed somewhere else
- * in the same file. Being awaited elsewhere is strong, file-local evidence that the call is async.
- * No cross-file analysis, no type information, no dependencies.
+ * DETECTION RULE. Flag `assert.throws(` or `assert.doesNotThrow(` whose callback body calls an
+ * identifier that is known to be async from EITHER of two sources:
+ *
+ *   1. it is `await`ed somewhere else in the same file, or
+ *   2. it is declared async anywhere in the repository — `async function name`,
+ *      `name: async (`, `name = async (`, or a signature returning `Promise<`.
+ *
+ * Source 2 exists because the red team found the blind spot in source 1 alone, and it was the
+ * dangerous half: a file where EVERY call was left synchronous has no surviving `await` to serve
+ * as evidence, so the same-file heuristic reported CLEAN. That is exactly what a *fully*
+ * mis-ported file looks like. Catching partial ports while missing total ones is backwards, since
+ * the total case is worse. A repo-wide set of async identifiers closes it without needing type
+ * information or a dependency.
+ *
+ * A sync function sharing a name with an async one elsewhere yields a false positive, and this
+ * repository has a real instance of it: `SqliteClient.run` is synchronous while
+ * `AsyncSqliteClient.run` is not, and both are legitimately tested. So there is a line-level
+ * opt-out — `// sync-ok: <reason>` on the assertion line or the line above — and the reason is
+ * MANDATORY. A bare marker does not suppress anything.
+ *
+ * That is a deliberate departure from this repo's rule that "adding an exclusion is not an
+ * acceptable fix". The earlier exclusions hid real violations; this one records a case where the
+ * heuristic is wrong about correct code. The distinction that matters: an unexplained
+ * file-level exclusion removes a file from scrutiny invisibly, whereas a line-level marker with a
+ * stated reason stays in the diff and can be argued with. A gate that cries wolf gets switched
+ * off, which would cost more than the false positives do.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve, dirname } from 'node:path';
@@ -55,11 +77,52 @@ export interface VacuousFinding {
   readonly asyncCall: string;
 }
 
+/** Declarations that make an identifier async, independent of any call site. */
+const ASYNC_DECLS: readonly RegExp[] = Object.freeze([
+  /\basync\s+function\s+([A-Za-z_$][\w$]*)/g,
+  /\b([A-Za-z_$][\w$]*)\s*:\s*async\s*[(<]/g,
+  /\b([A-Za-z_$][\w$]*)\s*=\s*async\s*[(<]/g,
+  /\basync\s+([A-Za-z_$][\w$]*)\s*\(/g,
+  /\b([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*:\s*Promise</g,
+]);
+
+/**
+ * `// sync-ok: <reason>` suppresses one assertion. The reason is mandatory — a bare marker
+ * suppresses nothing, so an exemption cannot be added without saying why.
+ */
+export function hasSyncOptOut(line: string): boolean {
+  const m = line.match(/\/\/\s*sync-ok\s*:\s*(\S.*)$/);
+  return m !== null && (m[1] ?? '').trim().length > 0;
+}
+
 function awaitedIdentifiers(text: string): Set<string> {
   const names = new Set<string>();
   for (const m of text.matchAll(AWAITED_CALL)) {
     if (m[1] !== undefined) names.add(m[1]);
   }
+  return names;
+}
+
+/** Every identifier declared async anywhere under `root`. Closes the total-mis-port blind spot. */
+export function asyncIdentifiers(root: string): Set<string> {
+  const names = new Set<string>();
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir)) {
+      if (SKIP_DIRS.has(entry)) continue;
+      const abs = join(dir, entry);
+      const st = statSync(abs);
+      if (st.isDirectory()) walk(abs);
+      else if (st.isFile() && abs.endsWith('.ts')) {
+        const text = readFileSync(abs, 'utf8');
+        for (const re of ASYNC_DECLS) {
+          for (const m of text.matchAll(re)) {
+            if (m[1] !== undefined) names.add(m[1]);
+          }
+        }
+      }
+    }
+  };
+  walk(root);
   return names;
 }
 
@@ -82,8 +145,9 @@ function callbackBody(lines: readonly string[], startLine: number): string {
   return parts.join('\n');
 }
 
-export function scanText(text: string, relPath: string): VacuousFinding[] {
+export function scanText(text: string, relPath: string, knownAsync?: ReadonlySet<string>): VacuousFinding[] {
   const awaited = awaitedIdentifiers(text);
+  for (const name of knownAsync ?? []) awaited.add(name);
   if (awaited.size === 0) return [];
 
   const lines = text.split('\n');
@@ -96,6 +160,7 @@ export function scanText(text: string, relPath: string): VacuousFinding[] {
 
     const hit = line.match(SYNC_ASSERT);
     if (hit === null) continue;
+    if (hasSyncOptOut(line) || hasSyncOptOut(lines[i - 1] ?? '')) continue;
 
     const body = callbackBody(lines, i);
     for (const call of body.matchAll(ANY_CALL)) {
@@ -112,6 +177,9 @@ export function scanText(text: string, relPath: string): VacuousFinding[] {
 }
 
 export function scanDir(root: string): VacuousFinding[] {
+  // Collected once for the whole tree, so a file with no surviving `await` of its own is still
+  // checked against what the rest of the repository declares async.
+  const knownAsync = asyncIdentifiers(root);
   const out: VacuousFinding[] = [];
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir)) {
@@ -121,7 +189,7 @@ export function scanDir(root: string): VacuousFinding[] {
       const st = statSync(abs);
       if (st.isDirectory()) walk(abs);
       else if (st.isFile() && abs.endsWith('.ts') && !ALLOWLIST.has(rel)) {
-        out.push(...scanText(readFileSync(abs, 'utf8'), rel));
+        out.push(...scanText(readFileSync(abs, 'utf8'), rel, knownAsync));
       }
     }
   };

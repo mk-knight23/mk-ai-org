@@ -67,20 +67,7 @@ export interface WiringOverrides {
 export interface Services {
   readonly config: TaskServiceConfig;
   readonly client: AsyncSqlClient;
-  /**
-   * SQLITE-ONLY synchronous handle onto the same database, or null when the client was
-   * injected rather than opened here.
-   *
-   * It exists for exactly one caller: `createApprovalLookup` in ./telegram-adapter.ts.
-   * `ApprovalLookup.findByTokenHash` is declared SYNCHRONOUS in packages/telegram, so
-   * that lookup cannot await, and `PgClient` offers no synchronous surface. This is the
-   * residue of blocker B-10 after the D-0012 port: everything else in the service layer
-   * now reaches the database through `client` and could run on PostgreSQL, but this one
-   * seam still cannot. Closing it means making `ApprovalLookup` async, which is a change
-   * to packages/telegram and was out of scope for this port.
-   */
-  readonly syncClient: SqlClient | null;
-  readonly clock: Clock;
+    readonly clock: Clock;
   readonly ids: IdSource;
   readonly msClock: MsClock;
   readonly timer: TimerFactory;
@@ -175,7 +162,6 @@ export async function buildServices(
   return Object.freeze({
     config,
     client,
-    syncClient: opened === null ? null : opened.sync,
     clock,
     ids,
     msClock,

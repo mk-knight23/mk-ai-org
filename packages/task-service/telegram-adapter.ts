@@ -5,9 +5,17 @@
  *
  * `TaskService` and the payload-hash resolver speak HTTP, so the Telegram layer
  * needs no database credential — Contract 2 and the trust topology both require
- * that. `ApprovalLookup.findByTokenHash` is synchronous by declaration and
- * therefore CANNOT be an HTTP call; it is provided in-process over the SqlClient,
- * for a Telegram layer co-located with this service.
+ * that. `ApprovalLookup.findByTokenHash` is provided in-process over the
+ * `AsyncSqlClient`, for a Telegram layer co-located with this service.
+ *
+ * WORTH REVISITING, now that the constraint that forced this is gone. This lookup was
+ * in-process because the interface used to be synchronous and an HTTP call cannot be. It is
+ * async now (B-10), so it *could* become an HTTP route — which the trust topology would prefer,
+ * since it would leave the Telegram layer with no database credential at all. That change was
+ * deliberately NOT made here: a route accepting a token hash and returning an approval record is
+ * a lookup oracle that needs its own threat analysis, and bundling it into an async migration
+ * would have hidden a security-relevant design decision inside a refactor. Recorded rather than
+ * done.
  *
  * TOKEN ENCODING (decision D-0008): core mints the one-time token as base64url, so a
  * real token now fits Telegram's 64-byte `callback_data` and can travel in an inline
@@ -28,7 +36,7 @@
  */
 
 import type { ApprovalRecord } from '../contracts/approval.ts';
-import type { SqlClient } from '../contracts/sql.ts';
+import type { AsyncSqlClient } from '../contracts/sql.ts';
 import type { ApprovalLookup } from '../telegram/approval-card.ts';
 import type {
   ApprovalEvidence,
@@ -98,17 +106,22 @@ export function createPayloadHashResolver(
 }
 
 /**
- * In-process approval lookup by token hash. Synchronous, as the interface requires.
+ * In-process approval lookup by token hash, over the async client.
+ *
+ * This function is why blocker B-10 stayed open after the service-layer port: while
+ * `ApprovalLookup` was synchronous, this had to take the synchronous `SqlClient`, which cannot
+ * be implemented against PostgreSQL — so on the production database the inline-keyboard
+ * approval flow had no working lookup at all.
  *
  * The regex below guards the sha256 HASH, which is 64 hex characters and is unaffected by
  * D-0008 — do not "fix" it to match the base64url token shape. The raw token is never
  * stored and never reaches this function.
  */
-export function createApprovalLookup(client: SqlClient): ApprovalLookup {
+export function createApprovalLookup(client: AsyncSqlClient): ApprovalLookup {
   return Object.freeze({
-    findByTokenHash: (tokenHash: string): ApprovalRecord | undefined => {
+    findByTokenHash: async (tokenHash: string): Promise<ApprovalRecord | undefined> => {
       if (!/^[0-9a-f]{64}$/.test(tokenHash)) return undefined;
-      const row = client.get<Record<string, unknown>>(
+      const row = await client.get<Record<string, unknown>>(
         `SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE token_hash = ?`,
         [tokenHash],
       );

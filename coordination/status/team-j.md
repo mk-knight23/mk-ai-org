@@ -44,7 +44,7 @@ $ cd "/Users/mkazi/AI Automation July/mk-ai-org" && node --test "tests/redteam/*
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 455.011583
+ℹ duration_ms 577.897792
 ```
 
 ```
@@ -74,13 +74,14 @@ Whole-repository suite, re-run by Team J for the J6 audit:
 
 ```
 $ node --test "packages/**/*.test.ts" "automation/**/*.test.ts" "tests/**/*.test.ts"
-ℹ tests 1019
+ℹ tests 1026
 ℹ suites 0
-ℹ pass 1019
+ℹ pass 1026
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
+ℹ duration_ms 3640.058667
 ```
 
 ### Decision D-0008 — approval token encoding, and Team J's response
@@ -141,6 +142,63 @@ and Telegram:
   The seam is now verified in **both** directions.
 - `J2 SEAM: entropy was preserved, not traded away, when the encoding changed` — 50 minted tokens
   must each decode to `TOKEN_BYTES`, so a future "just make it shorter" cannot land silently.
+
+### B-10 closed — the async `ApprovalLookup`, and Team J's response
+
+The gap Team J reported in the previous round is now closed. `ApprovalLookup.findByTokenHash` is
+async, so `verifyDecisionToken` and `verifyCallback` return promises, and the `syncClient` escape
+hatch was deleted from `packages/task-service/wiring.ts` — nothing in the service layer can reach
+the database synchronously any more. **B-10 is closed at the code level**, with `PgClient` and the
+unexecuted DDL (B-09) still honestly open.
+
+Team J ported its own two affected files, again without the implementing agent touching
+`tests/redteam/`. 28 type errors, 8 failing tests, all in `j4-approval-attacks.test.ts` (24 / 7) and
+`j4-findings.test.ts` (4 / 1). Result: **0 type errors repo-wide, 231/231 red-team, 1026/1026 repo.**
+
+Notes on the three warnings:
+
+1. **Disappearing tests.** Checked first, before anything else: the total was **231** at the start of
+   this round, i.e. already correct, so no file had stopped loading. Team J now runs a **per-file**
+   count on every round precisely because a file that fails to load shows up as the total going
+   *down*, not red. All eight files re-verified individually at the end.
+2. **Async fakes.** The shared fake was already made async. Team J's four *inline* `ApprovalLookup`
+   fakes were still synchronous, and they were changed to `async` rather than left returning bare
+   values — for the reason given: a fake easier to satisfy than the real interface is how a caller
+   forgets an `await`.
+3. **Vacuous asserts.** `scripts/scan-vacuous-asserts.ts` reports CLEAN. Team J validated the
+   scanner fires before quoting that verdict, and the first attempt at a positive control was
+   **wrong** — see below.
+
+#### `scan-vacuous-asserts.ts`: validated, with one blind spot
+
+Team J's first positive control was a file containing only
+`assert.doesNotThrow(() => tasks.createTask(input))`. The scanner reported CLEAN, which looked like a
+broken scanner. It was a broken *control*: `scanText` returns `[]` when the file contains no awaited
+identifiers, because "this identifier is awaited elsewhere in this file" is the scanner's evidence
+that the call is async. That is a sound, low-false-positive heuristic.
+
+A correct control — the same vacuous assertion in a file that awaits `createTask` elsewhere — fires
+exactly as intended:
+
+```
+valid-control.test.ts:7: assert.doesNotThrow() wraps 'createTask()', which is awaited elsewhere in
+  this file — use await assert.doesNotReject() instead
+vacuous-assert scan: 1 finding(s) — FAIL     exit=1
+```
+
+**Blind spot, reported because this scanner is now a CI gate.** A vacuous assertion whose call is
+*never* awaited anywhere in the same file is not detected:
+
+```
+blindspot.test.ts:  assert.doesNotThrow(() => tasks.createTask(input));   // only form in the file
+vacuous-assert scan: CLEAN                    exit=0
+```
+
+That is not a hypothetical shape: it is exactly what a **fully** mis-ported file looks like — every
+call left in the synchronous form, so no `await` remains to serve as evidence. The scanner catches
+partial ports (the common case) and misses total ones (the worse case). Closing it would need a real
+async-signature source, e.g. the type checker or an export map, rather than a same-file heuristic.
+Recorded rather than fixed: `scripts/` is outside Team J's ownership.
 
 ### Blocker B-10 — the async port, and Team J's response
 
@@ -408,13 +466,14 @@ counts to what was claimed.
 | E-09 `scripts/scan-secrets.ts` | exit **0**, `secrets-scan: CLEAN` |
 | E-10 scanner self-tests | `tests 8 / pass 8 / fail 0` — the scanners provably can fail |
 | E-12 shell syntax | 6/6 scripts pass `bash -n` |
-| Whole repo | `tests 1019 / pass 1019 / fail 0` |
+| Whole repo | `tests 1026 / pass 1026 / fail 0` |
 | Type check (scratch toolchain, not a repo dependency) | `tsc --noEmit` exits **0** — whole repo clean; checker validated against a planted error first |
+| `scripts/scan-vacuous-asserts.ts` | CLEAN, exit 0 — scanner validated against a *correct* positive control (first control was invalid); one blind spot recorded above |
 
 ### Stale artifact
 
 `coordination/evidence/gate-report.{txt,json}` reports `redteam-tests 195 passed` and
-`Automated tests executed by this run: 815 passed`. Current reality is **231** and **1019**.
+`Automated tests executed by this run: 815 passed`. Current reality is **231** and **1026**.
 The report is stale, not wrong-in-kind — it was generated at 22:54 before Team J's last two files
 landed. **Team J did not regenerate it**, because `coordination/evidence/` is outside Team J's
 ownership. Owner action: re-run `node scripts/run-gates.ts`.
@@ -477,16 +536,13 @@ described as working end-to-end, `staging_verified` or `production_verified` whi
    secret-request detection needs re-attacking at the worker boundary, not just the router.
 5. **The approval-gate corpus gap (O-1)** means replay/approval ordering for side-effecting
    workflows rests on a single workflow. Any new side-effecting workflow must be re-audited.
-6. **B-10 is NARROWED, not closed — the Telegram approval callback path still cannot reach
-   Postgres.** Core, reliability and task-service are now async and Postgres-capable, but
-   `ApprovalLookup.findByTokenHash` (`packages/telegram/approval-verify.ts:29`) is declared
-   synchronous — `(tokenHash: string) => ApprovalRecord | undefined` — and its only implementation,
-   `createApprovalLookup` in `packages/task-service/telegram-adapter.ts:107`, therefore takes the
-   **sync** `SqlClient`. Verified by Team J directly against both files. The practical consequence:
-   on Postgres, approving via an inline-keyboard button has no working lookup, so the approval flow
-   that Team J spent 34 tests hardening is the one part of the system that would not run. Closing it
-   needs the `ApprovalLookup` interface itself to go async, which is a Telegram-package contract
-   change, not a task-service one.
+6. **B-10 is CLOSED at the code level, but no Postgres has ever run.** `ApprovalLookup` is async,
+   the `syncClient` escape hatch is gone, and nothing in the service layer can reach the database
+   synchronously — Team J re-verified all of that. What remains open is more important than what
+   closed: `PgClient` has never executed a statement, `schema.sql` has never been applied (B-09),
+   and every async result in this repository is still proven only against SQLite. The async port
+   makes Postgres *possible*; it is not evidence that Postgres *works*. The first real `psql` run
+   should be treated as an untested integration, not a formality.
 7. **A wrong-but-well-formed health endpoint yields a green probe against the wrong service.**
    `resolveEndpoint` validates syntax, scheme and absence of credentials, but nothing can confirm
    that `LITELLM_BASE_URL` actually points at LiteLLM rather than at some other host that happens
@@ -525,7 +581,7 @@ migration, configuration or other team's artifact was touched, so there is nothi
 ## 8. Next action
 
 Owner: re-run `node scripts/run-gates.ts` so `coordination/evidence/gate-report.{txt,json}` reflects
-231 red-team tests and 1019 total, then ask Team C to refresh the stale verbatim block in
+231 red-team tests and 1026 total, then ask Team C to refresh the stale verbatim block in
 `coordination/status/team-c.md` (114 → 122).
 
 Team J's own process lesson, worth propagating: **validate a verification step against a positive

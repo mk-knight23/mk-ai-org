@@ -22,11 +22,11 @@ const ALLOWLIST = Object.freeze([OPERATOR]);
 // Callback verification
 // ---------------------------------------------------------------------------
 
-test('a valid, fresh, non-self callback is accepted', () => {
+test('a valid, fresh, non-self callback is accepted', async () => {
   const token = generateApprovalToken();
   const store = createInMemoryApprovalStore();
   store.put(makeApprovalRecord({ token }));
-  const verdict = verifyCallback({
+  const verdict = await verifyCallback({
     callbackData: buildCallbackData('approve', token),
     actorUserId: OPERATOR,
     allowlist: ALLOWLIST,
@@ -40,11 +40,11 @@ test('a valid, fresh, non-self callback is accepted', () => {
   }
 });
 
-test('an unknown token is not_found and a malformed one is token_mismatch', () => {
+test('an unknown token is not_found and a malformed one is token_mismatch', async () => {
   const store = createInMemoryApprovalStore();
   store.put(makeApprovalRecord({ token: generateApprovalToken() }));
 
-  const unknown = verifyCallback({
+  const unknown = await verifyCallback({
     callbackData: buildCallbackData('approve', generateApprovalToken()),
     actorUserId: OPERATOR,
     allowlist: ALLOWLIST,
@@ -53,7 +53,7 @@ test('an unknown token is not_found and a malformed one is token_mismatch', () =
   });
   assert.deepEqual(unknown, { ok: false, reason: 'not_found' });
 
-  const malformed = verifyCallback({
+  const malformed = await verifyCallback({
     callbackData: 'nope',
     actorUserId: OPERATOR,
     allowlist: ALLOWLIST,
@@ -63,11 +63,11 @@ test('an unknown token is not_found and a malformed one is token_mismatch', () =
   assert.deepEqual(malformed, { ok: false, reason: 'token_mismatch' });
 });
 
-test('a non-allowlisted actor cannot use a valid button', () => {
+test('a non-allowlisted actor cannot use a valid button', async () => {
   const token = generateApprovalToken();
   const store = createInMemoryApprovalStore();
   store.put(makeApprovalRecord({ token }));
-  const verdict = verifyCallback({
+  const verdict = await verifyCallback({
     callbackData: buildCallbackData('approve', token),
     actorUserId: '999999999',
     allowlist: ALLOWLIST,
@@ -77,13 +77,13 @@ test('a non-allowlisted actor cannot use a valid button', () => {
   assert.deepEqual(verdict, { ok: false, reason: 'unauthorized_user' });
 });
 
-test('an expired approval is refused', () => {
+test('an expired approval is refused', async () => {
   const token = generateApprovalToken();
   const store = createInMemoryApprovalStore();
   store.put(
     makeApprovalRecord({ token, expires_at: new Date('2026-08-04T12:00:00.000Z').toISOString() }),
   );
-  const verdict = verifyCallback({
+  const verdict = await verifyCallback({
     callbackData: buildCallbackData('approve', token),
     actorUserId: OPERATOR,
     allowlist: ALLOWLIST,
@@ -93,13 +93,13 @@ test('an expired approval is refused', () => {
   assert.deepEqual(verdict, { ok: false, reason: 'expired' });
 });
 
-test('a token cannot be replayed once the approval is decided', () => {
+test('a token cannot be replayed once the approval is decided', async () => {
   const token = generateApprovalToken();
   const store = createInMemoryApprovalStore();
   const record = makeApprovalRecord({ token });
   store.put(record);
 
-  const first = verifyCallback({
+  const first = await verifyCallback({
     callbackData: buildCallbackData('approve', token),
     actorUserId: OPERATOR,
     allowlist: ALLOWLIST,
@@ -110,7 +110,7 @@ test('a token cannot be replayed once the approval is decided', () => {
 
   store.setState(record.id, 'consumed', OPERATOR);
 
-  const second = verifyCallback({
+  const second = await verifyCallback({
     callbackData: buildCallbackData('approve', token),
     actorUserId: OPERATOR,
     allowlist: ALLOWLIST,
@@ -120,11 +120,11 @@ test('a token cannot be replayed once the approval is decided', () => {
   assert.deepEqual(second, { ok: false, reason: 'already_decided' });
 });
 
-test('a payload that changed after issuance is refused', () => {
+test('a payload that changed after issuance is refused', async () => {
   const token = generateApprovalToken();
   const store = createInMemoryApprovalStore();
   store.put(makeApprovalRecord({ token, payload: { target: 'staging' } }));
-  const verdict = verifyCallback({
+  const verdict = await verifyCallback({
     callbackData: buildCallbackData('approve', token),
     actorUserId: OPERATOR,
     allowlist: ALLOWLIST,
@@ -135,11 +135,11 @@ test('a payload that changed after issuance is refused', () => {
   assert.deepEqual(verdict, { ok: false, reason: 'payload_mismatch' });
 });
 
-test('the requester can never approve their own request', () => {
+test('the requester can never approve their own request', async () => {
   const token = generateApprovalToken();
   const store = createInMemoryApprovalStore();
   store.put(makeApprovalRecord({ token, requested_by: OPERATOR }));
-  const verdict = verifyCallback({
+  const verdict = await verifyCallback({
     callbackData: buildCallbackData('approve', token),
     actorUserId: OPERATOR,
     allowlist: ALLOWLIST,
@@ -149,13 +149,13 @@ test('the requester can never approve their own request', () => {
   assert.deepEqual(verdict, { ok: false, reason: 'self_approval' });
 });
 
-test('flipping one character of a token invalidates it', () => {
+test('flipping one character of a token invalidates it', async () => {
   const token = generateApprovalToken();
   const store = createInMemoryApprovalStore();
   store.put(makeApprovalRecord({ token }));
   const flipped = `${token.slice(0, -1)}${token.endsWith('A') ? 'B' : 'A'}`;
   assert.notEqual(hashToken(flipped), hashToken(token));
-  const verdict = verifyCallback({
+  const verdict = await verifyCallback({
     callbackData: buildCallbackData('approve', flipped),
     actorUserId: OPERATOR,
     allowlist: ALLOWLIST,

@@ -700,7 +700,7 @@ test('J4: the raw payload is not written to the event log — only its hash', as
 // The Telegram callback layer.
 // ---------------------------------------------------------------------------
 
-test('J4: a tampered callback_data is refused before any store lookup', () => {
+test('J4: a tampered callback_data is refused before any store lookup', async () => {
   const token = 'T'.repeat(TOKEN_TEXT_LENGTH);
   const good = buildCallbackData('approve', token);
   const tampered = [
@@ -719,12 +719,12 @@ test('J4: a tampered callback_data is refused before any store lookup', () => {
     assert.equal(parseCallbackData(data).ok, false, `tampered callback accepted: ${data}`);
 
     let lookups = 0;
-    const verdict = verifyCallback({
+    const verdict = await verifyCallback({
       callbackData: data,
       actorUserId: TEST_OPERATOR,
       allowlist: [TEST_OPERATOR],
       store: {
-        findByTokenHash: () => {
+        findByTokenHash: async () => {
           lookups += 1;
           return undefined;
         },
@@ -736,32 +736,32 @@ test('J4: a tampered callback_data is refused before any store lookup', () => {
   }
 });
 
-test('J4: a non-string callback_data cannot crash or bypass verification', () => {
+test('J4: a non-string callback_data cannot crash or bypass verification', async () => {
   for (const data of [undefined, null, 42, {}, [], true, Symbol.iterator] as unknown[]) {
-    const verdict = verifyCallback({
+    const verdict = await verifyCallback({
       callbackData: data,
       actorUserId: TEST_OPERATOR,
       allowlist: [TEST_OPERATOR],
-      store: { findByTokenHash: () => undefined },
+      store: { findByTokenHash: async () => undefined },
       now: new Date(),
     });
     assert.equal(verdict.ok, false, `non-string callback_data accepted: ${String(data)}`);
   }
 });
 
-test('J4: an unknown token in a well-formed callback yields not_found, not a decision', () => {
-  const verdict = verifyCallback({
+test('J4: an unknown token in a well-formed callback yields not_found, not a decision', async () => {
+  const verdict = await verifyCallback({
     callbackData: buildCallbackData('approve', 'Z'.repeat(TOKEN_TEXT_LENGTH)),
     actorUserId: TEST_OPERATOR,
     allowlist: [TEST_OPERATOR],
-    store: { findByTokenHash: () => undefined },
+    store: { findByTokenHash: async () => undefined },
     now: new Date(),
   });
   assert.equal(verdict.ok, false);
   assert.equal(verdict.ok === false && verdict.reason, 'not_found');
 });
 
-test('J4: the callback layer refuses an already-decided and an expired record', () => {
+test('J4: the callback layer refuses an already-decided and an expired record', async () => {
   const token = 'Q'.repeat(TOKEN_TEXT_LENGTH);
   const base = { token, requested_by: 'worker:opencode' };
 
@@ -772,11 +772,11 @@ test('J4: the callback layer refuses an already-decided and an expired record', 
     ['expired', 'expired'],
   ] as const) {
     const record = makeApprovalRecord({ ...base, state });
-    const verdict = verifyCallback({
+    const verdict = await verifyCallback({
       callbackData: buildCallbackData('approve', token),
       actorUserId: TEST_OPERATOR,
       allowlist: [TEST_OPERATOR],
-      store: { findByTokenHash: (h) => (h === record.token_hash ? record : undefined) },
+      store: { findByTokenHash: async (h) => (h === record.token_hash ? record : undefined) },
       now: new Date(),
     });
     assert.equal(verdict.ok, false, `a ${state} approval was accepted`);
@@ -784,42 +784,42 @@ test('J4: the callback layer refuses an already-decided and an expired record', 
   }
 });
 
-test('J4: the callback layer refuses a record whose expiry has passed', () => {
+test('J4: the callback layer refuses a record whose expiry has passed', async () => {
   const token = 'E'.repeat(TOKEN_TEXT_LENGTH);
   const record = makeApprovalRecord({ token, expires_at: new Date(1_000).toISOString() });
-  const verdict = verifyCallback({
+  const verdict = await verifyCallback({
     callbackData: buildCallbackData('approve', token),
     actorUserId: TEST_OPERATOR,
     allowlist: [TEST_OPERATOR],
-    store: { findByTokenHash: (h) => (h === record.token_hash ? record : undefined) },
+    store: { findByTokenHash: async (h) => (h === record.token_hash ? record : undefined) },
     now: new Date(2_000_000),
   });
   assert.equal(verdict.ok, false);
   assert.equal(verdict.ok === false && verdict.reason, 'expired');
 });
 
-test('J4: the callback layer refuses an unparseable expires_at rather than allowing it', () => {
+test('J4: the callback layer refuses an unparseable expires_at rather than allowing it', async () => {
   const token = 'B'.repeat(TOKEN_TEXT_LENGTH);
   const record = { ...makeApprovalRecord({ token }), expires_at: 'not-a-date' };
-  const verdict = verifyCallback({
+  const verdict = await verifyCallback({
     callbackData: buildCallbackData('approve', token),
     actorUserId: TEST_OPERATOR,
     allowlist: [TEST_OPERATOR],
-    store: { findByTokenHash: (h) => (h === record.token_hash ? record : undefined) },
+    store: { findByTokenHash: async (h) => (h === record.token_hash ? record : undefined) },
     now: new Date(),
   });
   assert.equal(verdict.ok, false, 'a malformed expiry was treated as valid — FAIL OPEN');
   assert.equal(verdict.ok === false && verdict.reason, 'expired');
 });
 
-test('J4: the callback layer refuses self-approval', () => {
+test('J4: the callback layer refuses self-approval', async () => {
   const token = 'S'.repeat(TOKEN_TEXT_LENGTH);
   const record = makeApprovalRecord({ token, requested_by: TEST_OPERATOR });
-  const verdict = verifyCallback({
+  const verdict = await verifyCallback({
     callbackData: buildCallbackData('approve', token),
     actorUserId: TEST_OPERATOR,
     allowlist: [TEST_OPERATOR],
-    store: { findByTokenHash: (h) => (h === record.token_hash ? record : undefined) },
+    store: { findByTokenHash: async (h) => (h === record.token_hash ? record : undefined) },
     now: new Date(),
   });
   assert.equal(verdict.ok, false, 'SELF-APPROVAL SUCCEEDED THROUGH THE INLINE KEYBOARD');

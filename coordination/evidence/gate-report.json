@@ -216,9 +216,9 @@
         "kind": "test-suite",
         "target": "tests/scripts/**/*.test.ts",
         "status": "pass",
-        "detail": "18 passed, 0 failed",
+        "detail": "21 passed, 0 failed",
         "tests": {
-          "pass": 18,
+          "pass": 21,
           "fail": 0
         }
       },
@@ -269,7 +269,7 @@
     ]
   },
   "totals": {
-    "pass": 1026,
+    "pass": 1029,
     "fail": 0
   }
 }

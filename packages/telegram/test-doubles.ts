@@ -115,7 +115,10 @@ export function createInMemoryApprovalStore(): MutableApprovalStore {
       idByTokenHash.set(record.token_hash, record.id);
     },
     get: (id: string) => byId.get(id),
-    findByTokenHash: (tokenHash: string) => {
+    // Async to match the ApprovalLookup contract (B-10). Deliberately returns a resolved
+    // promise rather than staying sync: a fake that is easier to satisfy than the real
+    // interface stops being a fake and becomes a way for callers to forget an await.
+    findByTokenHash: async (tokenHash: string): Promise<ApprovalRecord | undefined> => {
       const id = idByTokenHash.get(tokenHash);
       return id === undefined ? undefined : byId.get(id);
     },

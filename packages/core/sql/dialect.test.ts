@@ -331,7 +331,7 @@ test('the state CHECK constraint is actually enforced by the database', () => {
   client.exec(toSqlite(POSTGRES_DDL));
 
   // Act / Assert
-  assert.throws(
+  assert.throws( // sync-ok: SqliteClient is the synchronous client; its run/transaction return values, not promises
     () =>
       client.run(
         `INSERT INTO tasks (id, operator, source, intent, risk, goal, state, idempotency_key, created_at, updated_at)

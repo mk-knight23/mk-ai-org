@@ -31,7 +31,7 @@ GATE-4 — Reliability and security passed: BLOCKED
   [PASS   ] prohibited-scan        exit=0 scanned 210 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found
   [PASS   ] secrets-scan           exit=0 secrets-scan: CLEAN (/Users/mkazi/AI Automation July/mk-ai-org) — 0 expected skip(s)
   [PASS   ] vacuous-assert-scan    exit=0 vacuous-assert scan: CLEAN
-  [PASS   ] scanner-tests          18 passed, 0 failed
+  [PASS   ] scanner-tests          21 passed, 0 failed
   [BLOCKED] restart-recovery-live  no evidence file coordination/evidence/restart-recovery-live.json
   [BLOCKED] restore-tested-live    no evidence file coordination/evidence/restore-tested-live.json
   [BLOCKED] rollback-tested-live   no evidence file coordination/evidence/rollback-tested-live.json
@@ -41,5 +41,5 @@ GATE-5 — Production readiness: BLOCKED
   [PASS   ] evidence-index         present
   [BLOCKED] zero-p0                no evidence file coordination/evidence/zero-p0-open.json
 
-Automated tests executed by this run: 1026 passed, 0 failed
+Automated tests executed by this run: 1029 passed, 0 failed
 Note: a later gate cannot be treated as complete while an earlier gate is not PASS.
