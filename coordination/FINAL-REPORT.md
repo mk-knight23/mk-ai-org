@@ -8,8 +8,16 @@ Program Director: Agent 00 · Date: 2026-08-04 · Repository: `mk-ai-org`
 
 **PARTIALLY COMPLETE.**
 
-The Phase 1 *core software* is built and verified: **842 automated tests pass, 0 fail**, both
-security gates are clean, and the independent red team found five real defects that are now fixed.
+The Phase 1 *core software* is built and verified: **958 automated tests pass, 0 fail**, the
+repository type-checks clean, both security gates pass, and the independent red team found five real
+defects that are now fixed.
+
+> **Post-Phase-1 work continued after the first version of this report.** Four more blockers were
+> closed — B-12 (OpenClaw config seeding), B-15 (the compose stack had no task-service entrypoint,
+> so it could not start at all), B-16 (approval tokens could not fit a Telegram callback), B-17
+> (the typed approve/reject path could not carry a token) and B-18 (health checks assumed one host,
+> so every remote component reported critical inside compose). A type-check gate was added for the
+> first time; see "The gap nobody had noticed" below.
 
 **Nothing is deployed.** There is no server, no running container, no registered Telegram webhook,
 and not one authenticated model call anywhere in this build. Of the directive's 21 completion
@@ -180,6 +188,35 @@ J-05 is the most valuable finding in the build. Core enforced the binding correc
 control plane never supplied the current hash, so `payload_mismatch` was unreachable. I had
 recorded that risk as mitigated in the register. It was not. No implementation team would have
 found it in its own work — it required an auditor who did not write the code.
+
+### The gap nobody had noticed: nothing was checking any type
+
+This repository ran its entire Phase 1 build with **no type checking at all.** Node 24+ executes
+`.ts` by *stripping* types, which never checks them, so every type here was documentation rather
+than enforcement — and nothing noticed, because 900+ tests passed.
+
+Team I surfaced it in passing while closing B-18: it made a property required, that broke a call
+site in another package, and it observed that `tsc` would have caught it "but this repo has no
+type-check step." Adding one found **8 real errors invisible to the entire test suite**, including:
+
+- the exact missing-property break Team I had predicted, in the production health path — every HTTP
+  component would have reported critical in the deployed stack
+- a fixture constructing an approve control with **no approval token**, which the B-17 work had just
+  made impossible; the compiler found a caller that could previously have approved without one
+- test fixtures whose declared shape did not match the scenario they claimed to exercise
+
+Fixing one of those exposed two genuinely untested branches in the webhook header path, one of which
+allowed **duplicate headers to smuggle a value past the secret check**.
+
+The checker is now a blocking CI step. TypeScript is deliberately not a project dependency — CI
+installs it outside the workspace, so the zero-dependency invariant still holds and is still asserted
+by its own step. `erasableSyntaxOnly` additionally makes the no-`enum`/no-`namespace` rule
+machine-enforced rather than something each team had to remember and I had to grep for.
+
+Two independent agents hit the identical type trap in unrelated files, which is what turned it into a
+standard rather than two fixes: an array of object literals with differing keys infers a union where
+absent keys become `?: undefined`, silently poisoning the value type. Annotate at the definition. See
+D-0009.
 
 ### What the red team attacked and could not break
 

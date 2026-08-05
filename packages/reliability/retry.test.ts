@@ -6,9 +6,10 @@ import {
   defaultClassify,
   isRetryable,
   jitteredBackoffMs,
+  RetryExhaustedError,
   runWithRetry,
 } from './retry.ts';
-import type { RetryConfig, RetryDeps } from './retry.ts';
+import type { RetryConfig, RetryDeps, RetryOutcome } from './retry.ts';
 import { manualClock, recordingTimer } from './fakes.ts';
 import { TimeoutError } from './timing.ts';
 
