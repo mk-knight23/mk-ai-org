@@ -12,6 +12,7 @@ import {
   DISK_WARN_PCT,
   healthCheckEvent,
   HTTP_TARGETS,
+  loopbackEndpoints,
   QUEUE_DEPTH_CRITICAL,
   QUEUE_DEPTH_WARN,
   RAM_CRITICAL_PCT,
@@ -48,6 +49,7 @@ function baseDeps(over: Partial<HealthDeps> = {}): HealthDeps {
     fetch: okFetch().fetch,
     sql,
     hostMetrics: async () => HEALTHY_HOST,
+    endpoints: loopbackEndpoints(),
     timeout_ms: 250,
     ...over,
   };
@@ -83,7 +85,7 @@ test('all components healthy yields an overall healthy report', async (t) => {
 
 test('HTTP checks target the ports from the frozen SERVICE_PORTS contract', async (t) => {
   const f = okFetch();
-  const deps = baseDeps({ fetch: f.fetch, host: '127.0.0.1' });
+  const deps = baseDeps({ fetch: f.fetch, endpoints: loopbackEndpoints('127.0.0.1') });
   t.after(() => deps.sql?.close());
   await runHealthChecks(deps);
 

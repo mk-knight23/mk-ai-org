@@ -20,19 +20,72 @@ export interface SelfFetchOptions {
   readonly port: number;
   /** The real fetch used for every non-self target. */
   readonly fetch: FetchLike;
+  /**
+   * This service's own configured probe base URL (`TASK_SERVICE_BASE_URL`), when set.
+   * Compared by ORIGIN, which is what makes a defaulted port safe.
+   */
+  readonly selfBaseUrl?: string | undefined;
 }
 
 const SELF_OK = Object.freeze({ ok: true, status: 200 });
 
+/** Default ports, so a URL that omits its port still compares correctly. */
+const DEFAULT_PORTS: Readonly<Record<string, number>> = Object.freeze({
+  'http:': 80,
+  'https:': 443,
+});
+
+/**
+ * The port a URL actually resolves to. `URL.port` is EMPTY for a default port, so
+ * `Number(parsed.port)` yields NaN for `http://task-service` and the naive comparison
+ * silently fails.
+ */
+export function effectivePort(parsed: URL): number | null {
+  if (parsed.port !== '') return Number(parsed.port);
+  return DEFAULT_PORTS[parsed.protocol] ?? null;
+}
+
+function parseUrl(url: string): URL | null {
+  try {
+    return new URL(url);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Is this probe URL pointing back at this very process?
+ *
+ * Two independent tests, because either can be the one that matches:
+ *  1. ORIGIN equality against the configured `TASK_SERVICE_BASE_URL`. `URL.origin`
+ *     normalises a defaulted port, so `http://task-service` and `http://task-service:80`
+ *     compare equal — this is the case the port-only check got wrong.
+ *  2. Effective-port equality against the port this process listens on, which covers
+ *     `loopbackEndpoints()` and any host that reaches us on our own port.
+ */
+export function isSelfProbe(url: string, options: SelfFetchOptions): boolean {
+  const parsed = parseUrl(url);
+  if (parsed === null) return false;
+
+  if (options.selfBaseUrl !== undefined && options.selfBaseUrl.trim() !== '') {
+    const base = parseUrl(options.selfBaseUrl.trim());
+    if (base !== null && base.origin === parsed.origin) return true;
+  }
+
+  return effectivePort(parsed) === options.port;
+}
+
+/**
+ * Answers this service's own health target without a network hop.
+ *
+ * If `/health` answered by really fetching its own `/health`, the first request would
+ * recurse until the socket pool or the stack gave out — and a health endpoint that hangs
+ * is worse than one that fails. A process executing this handler is alive by construction,
+ * so the self target is answered from that fact. Every other component is probed for real.
+ */
 export function createSelfAwareFetch(options: SelfFetchOptions): FetchLike {
   return async (url: string, init?: { readonly method?: string; readonly signal?: AbortSignal }) => {
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-    } catch {
-      return options.fetch(url, init);
-    }
-    if (Number(parsed.port) === options.port) return SELF_OK;
+    if (isSelfProbe(url, options)) return SELF_OK;
     return options.fetch(url, init);
   };
 }

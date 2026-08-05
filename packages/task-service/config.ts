@@ -15,6 +15,8 @@
  */
 
 import { SERVICE_PORTS } from '../contracts/sql.ts';
+import { resolveHealthEndpoints } from '../reliability/index.ts';
+import type { HealthEndpoints } from '../reliability/index.ts';
 import { MIN_WEBHOOK_SECRET_LENGTH, parseAllowlist } from '../telegram/auth.ts';
 
 /** Names that must be present AND non-empty. */
@@ -65,6 +67,17 @@ export interface TaskServiceConfig {
   readonly premiumEnabled: boolean;
   /** MK_EMERGENCY_STOP=true engages the durable stop at boot. It can never clear one. */
   readonly emergencyStopRequested: boolean;
+  /**
+   * One health probe base URL per HTTP component (blocker B-18). Resolved HERE, with every
+   * other environment read, so no handler reaches for process.env at request time.
+   *
+   * These four names are deliberately NOT in the required set. An unset endpoint is not a
+   * startup failure — it surfaces at probe time as that component reporting critical and
+   * naming the variable that should have supplied it. Making them required would make that
+   * fail-loud path unreachable, and a component that cannot report a configuration fault is
+   * a component that quietly disappears from the health report.
+   */
+  readonly healthEndpoints: HealthEndpoints;
 }
 
 export type EnvBag = Readonly<Record<string, string | undefined>>;
@@ -157,6 +170,7 @@ export function loadConfig(env: EnvBag = process.env): TaskServiceConfig {
     databaseBackend: 'sqlite',
     premiumEnabled: readBoolean(env, 'MK_PREMIUM_MODELS_ENABLED'),
     emergencyStopRequested: readBoolean(env, 'MK_EMERGENCY_STOP'),
+    healthEndpoints: resolveHealthEndpoints(env),
   });
 }
 
@@ -173,5 +187,12 @@ export function describeConfig(config: TaskServiceConfig): Readonly<Record<strin
     authorized_decider_count: config.authorizedDeciders.length,
     premium_models_enabled: config.premiumEnabled,
     emergency_stop_requested_at_boot: config.emergencyStopRequested,
+    // Component NAMES only. A base URL is a configured value and never logged, both because
+    // it is environment data and because a misconfigured one can carry credentials.
+    health_endpoints_configured: Object.freeze(
+      Object.entries(config.healthEndpoints)
+        .filter(([, url]) => typeof url === 'string' && url.trim() !== '')
+        .map(([name]) => name),
+    ),
   });
 }

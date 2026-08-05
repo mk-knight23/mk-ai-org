@@ -18,18 +18,20 @@
  * would still overflow, so a revert fails the build rather than surfacing in production
  * as a button that does nothing.
  *
- * ONE SEAM IS STILL DELIBERATELY OPEN, not worked around (blocker B-17): `ControlRequest`
- * carries no approval token, so an approve/reject arriving through `control()` cannot be
- * applied — this service exposes no token-less decision path, because that path would be
- * a bypass of Contract 4 for anyone who reached the port. Such a decision must go to
- * `POST /approvals/:id/decide` with the one-time token. Closing the seam needs a token on
- * `ControlRequest`, which is Team E's interface, not this one.
+ * B-17 IS NOW CLOSED, and closed in the direction this package argued for. Team E made
+ * `approval: { approvalId, token }` REQUIRED on an approve/reject `ControlRequest`, so a
+ * token-less decision cannot even be constructed. `control()` therefore applies decisions
+ * for real now, by spending the token on `POST /approvals/:id/decide` — the same guarded
+ * route as before. No token-less decision path was added, because that path would be a
+ * bypass of Contract 4 for anyone who reached the port. The runtime guard below still
+ * refuses a malformed decision, since a JavaScript caller can ignore the type.
  */
 
 import type { ApprovalRecord } from '../contracts/approval.ts';
 import type { SqlClient } from '../contracts/sql.ts';
 import type { ApprovalLookup } from '../telegram/approval-card.ts';
 import type {
+  ApprovalEvidence,
   ControlRequest,
   ReportRequest,
   TaskAck,
@@ -202,11 +204,36 @@ export function createTelegramTaskService(options: ClientOptions): TelegramTaskS
 
   const control = async (input: ControlRequest): Promise<string> => {
     if (input.kind === 'approve' || input.kind === 'reject') {
-      return (
-        `A ${input.kind} decision must be presented to POST /approvals/:id/decide with its one-time ` +
-        'token. task-service exposes no token-less decision path, so this control cannot be applied ' +
-        'until the dispatcher carries the token (Team E interface change).'
+      // The type makes `approval` mandatory; this guard covers a JavaScript caller that
+      // ignores the type. A decision without evidence is refused, never applied.
+      const evidence = input.approval as ApprovalEvidence | undefined;
+      if (
+        evidence === undefined ||
+        evidence === null ||
+        typeof evidence.approvalId !== 'string' ||
+        typeof evidence.token !== 'string' ||
+        evidence.approvalId === '' ||
+        evidence.token === ''
+      ) {
+        return `A ${input.kind} decision requires its approval id and one-time token. Refused.`;
+      }
+      const response = await request(
+        options,
+        'POST',
+        `/approvals/${encodeURIComponent(evidence.approvalId)}/decide`,
+        {
+          token: evidence.token,
+          decision: input.kind,
+          decided_by: input.operator,
+          ...(input.reason === undefined ? {} : { reason: input.reason }),
+        },
       );
+      const body = await readJson(response);
+      if (!response.ok) {
+        // A failure reason is an ApprovalFailureReason code, never the token.
+        return `Decision refused: ${String(body.reason ?? 'no detail')}.`;
+      }
+      return `Approval ${String(body.state ?? 'decided')} for task ${input.taskId}.`;
     }
     if (input.kind === 'cancel') {
       if (input.taskId === undefined) return 'A task id is required to cancel.';

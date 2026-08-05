@@ -266,6 +266,7 @@ export class PgClient implements AsyncSqlClient {
 export async function createPgClient(connectionString: string): Promise<PgClient> {
   let pgModule: { Pool: new (config: { connectionString: string }) => PgPool };
   try {
+    // @ts-expect-error `pg` is deliberately not installed (D-0001 zero-dependency stack, blocker B-10); delete this line when it is, because the suppression will then itself become an error.
     pgModule = (await import('pg')) as unknown as {
       Pool: new (config: { connectionString: string }) => PgPool;
     };

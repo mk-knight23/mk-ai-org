@@ -23,6 +23,7 @@ import test from 'node:test';
 import { ALLOWED_PROVIDERS, findProhibitedMatches } from '../../packages/contracts/models.ts';
 import type { AllowedProvider } from '../../packages/contracts/models.ts';
 import { BUDGET } from '../../packages/contracts/budget.ts';
+import { SERVICE_PORTS } from '../../packages/contracts/sql.ts';
 
 import {
   CircuitOpenError,
@@ -30,8 +31,14 @@ import {
   createBreaker,
   isCircuitOpenError,
 } from '../../packages/reliability/circuit-breaker.ts';
-import { runHealthChecks } from '../../packages/reliability/health.ts';
-import type { HealthDeps } from '../../packages/reliability/health.ts';
+import {
+  ENDPOINT_ENV_VARS,
+  HTTP_COMPONENTS,
+  healthCheckEvent,
+  loopbackEndpoints,
+  runHealthChecks,
+} from '../../packages/reliability/health.ts';
+import type { HealthDeps, HealthEndpoints } from '../../packages/reliability/health.ts';
 import {
   enqueueDeadLetter,
   initDeadLetterStore,
@@ -261,6 +268,11 @@ function healthDeps(overrides: Partial<HealthDeps> = {}): HealthDeps {
     timer: immediateTimer,
     fetch: async () => ({ ok: true, status: 200 }),
     sql: null,
+    // Explicit single-host opt-in (blocker B-18). runHealthChecks deliberately has NO
+    // implicit loopback default — an unconfigured component reports critical rather than
+    // quietly probing 127.0.0.1, which is what made B-18 invisible. A test fixture is one
+    // of the few places where all-on-one-box is genuinely the right answer.
+    endpoints: loopbackEndpoints(),
     hostMetrics: async () => ({ disk_used_pct: 10, ram_used_pct: 20, queue_depth: 1 }),
     newId: sequentialIds('health'),
     ...overrides,
@@ -352,6 +364,154 @@ test('J3: every hung / throwing dependency still yields a complete component lis
       'task-service',
     ]);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Endpoint MISCONFIGURATION (blocker B-18). A component that is not configured must
+// fail loud and name the variable — without ever echoing its value.
+// ---------------------------------------------------------------------------
+
+/** Builds an endpoints object with one component overridden. */
+function endpointsWith(name: keyof HealthEndpoints, value: string | undefined): HealthEndpoints {
+  return Object.freeze({ ...loopbackEndpoints(), [name]: value });
+}
+
+test('J3: an unconfigured endpoint reports critical and NAMES the missing variable', async () => {
+  for (const component of HTTP_COMPONENTS) {
+    for (const missing of [undefined, '', '   ']) {
+      const report = await runHealthChecks(
+        healthDeps({ endpoints: endpointsWith(component, missing) }),
+      );
+      const found = report.components.find((c) => c.name === component);
+
+      assert.equal(
+        found?.status,
+        'critical',
+        `${component} with ${JSON.stringify(missing)} was not reported critical`,
+      );
+      assert.ok(
+        found?.detail.includes(ENDPOINT_ENV_VARS[component]),
+        `${component} detail does not name ${ENDPOINT_ENV_VARS[component]}: ${found?.detail}`,
+      );
+      // The component must still APPEAR. Silently dropping it is how a dependency
+      // disappears from a health report while looking fine.
+      assert.equal(report.components.length, 8);
+      assert.ok(report.unhealthy.includes(component));
+    }
+  }
+});
+
+test('J3: a misconfigured endpoint is DISTINGUISHABLE from a genuine outage', async () => {
+  // Team I flagged this as a residual risk: both surface as `critical`, so an alert rule
+  // reading `status` alone cannot tell "nobody configured this" from "the service is down".
+  // Pin that the DETAIL strings differ and each is self-describing, so an alert rule can
+  // branch on detail even though status is identical.
+  const misconfigured = await runHealthChecks(
+    healthDeps({ endpoints: endpointsWith('litellm', undefined) }),
+  );
+  const outage = await runHealthChecks(
+    healthDeps({ fetch: async () => ({ ok: false, status: 503 }) }),
+  );
+
+  const misconfiguredDetail = misconfigured.components.find((c) => c.name === 'litellm')?.detail ?? '';
+  const outageDetail = outage.components.find((c) => c.name === 'litellm')?.detail ?? '';
+
+  assert.equal(misconfigured.components.find((c) => c.name === 'litellm')?.status, 'critical');
+  assert.equal(outage.components.find((c) => c.name === 'litellm')?.status, 'critical');
+  assert.notEqual(
+    misconfiguredDetail,
+    outageDetail,
+    'a misconfiguration and an outage are indistinguishable even by detail string',
+  );
+  assert.match(misconfiguredDetail, /not configured|misconfigured/);
+  assert.match(outageDetail, /HTTP 503/);
+});
+
+test('J3: a malformed or non-HTTP endpoint reports critical without echoing the value', async () => {
+  // Compose at runtime so this source holds no literal credential-shaped string.
+  const password = ['J4CANARY', 'endpointsecret'].join('');
+  const badEndpoints: readonly { readonly label: string; readonly value: string }[] = Object.freeze([
+    { label: 'not a URL', value: 'not-a-url' },
+    { label: 'relative', value: '/health' },
+    { label: 'bare host', value: '127.0.0.1:4000' },
+    { label: 'wrong scheme', value: 'ftp://127.0.0.1:4000' },
+    { label: 'file scheme', value: 'file:///etc/passwd' },
+    { label: 'embedded credentials', value: `http://mkapp:${password}@127.0.0.1:4000` },
+  ]);
+
+  for (const bad of badEndpoints) {
+    const report = await runHealthChecks(
+      healthDeps({ endpoints: endpointsWith('litellm', bad.value) }),
+    );
+    const found = report.components.find((c) => c.name === 'litellm');
+
+    assert.equal(found?.status, 'critical', `${bad.label} was not reported critical`);
+    assert.ok(
+      found?.detail.includes(ENDPOINT_ENV_VARS.litellm),
+      `${bad.label} detail does not name the variable: ${found?.detail}`,
+    );
+    // The detail lands in a persisted, forwarded health.check event. A misconfigured URL
+    // is exactly where a credential gets pasted, so the value must never be echoed.
+    assert.equal(
+      found?.detail.includes(bad.value),
+      false,
+      `${bad.label}: the detail echoed the configured value: ${found?.detail}`,
+    );
+    assert.equal(
+      JSON.stringify(report).includes(password),
+      false,
+      `${bad.label}: a credential embedded in the endpoint leaked into the health report`,
+    );
+  }
+});
+
+test('J3: a credential in an endpoint never reaches the persisted health.check event', async () => {
+  const password = ['J4CANARY', 'eventleak'].join('');
+  const clock = manualClock();
+  const report = await runHealthChecks(
+    healthDeps({
+      clock: clock.now,
+      endpoints: endpointsWith('n8n', `http://admin:${password}@127.0.0.1:5678`),
+    }),
+  );
+  const event = healthCheckEvent(report, { clock: clock.now, newId: sequentialIds('ev') });
+
+  assert.equal(
+    JSON.stringify(event).includes(password),
+    false,
+    'the health.check event carries a credential from a misconfigured endpoint',
+  );
+  assert.equal(event.type, 'health.check');
+  assert.equal(report.components.find((c) => c.name === 'n8n')?.status, 'critical');
+});
+
+test('J3: one misconfigured component does not suppress the healthy ones', async () => {
+  const report = await runHealthChecks(
+    healthDeps({ endpoints: endpointsWith('openclaw', undefined) }),
+  );
+  assert.equal(report.components.find((c) => c.name === 'openclaw')?.status, 'critical');
+  for (const other of ['litellm', 'n8n', 'task-service']) {
+    assert.equal(
+      report.components.find((c) => c.name === other)?.status,
+      'healthy',
+      `${other} was dragged down by an unrelated misconfiguration`,
+    );
+  }
+  assert.equal(report.overall, 'critical');
+});
+
+test('J3: loopbackEndpoints covers every HTTP component and uses the frozen SERVICE_PORTS', () => {
+  const endpoints = loopbackEndpoints();
+  for (const component of HTTP_COMPONENTS) {
+    const value = endpoints[component];
+    assert.equal(typeof value, 'string', `loopbackEndpoints omits ${component}`);
+    assert.doesNotThrow(() => new URL(value as string), `${component} URL is malformed`);
+  }
+  // Ports must come from the contract, not be written out again here.
+  assert.ok((endpoints.litellm ?? '').endsWith(`:${SERVICE_PORTS.litellm}`));
+  assert.ok((endpoints.n8n ?? '').endsWith(`:${SERVICE_PORTS.n8n}`));
+  assert.ok((endpoints.openclaw ?? '').endsWith(`:${SERVICE_PORTS.openclaw}`));
+  assert.ok((endpoints['task-service'] ?? '').endsWith(`:${SERVICE_PORTS.task_service}`));
 });
 
 test('J3: a missing SqlClient is reported critical, never assumed healthy', async () => {

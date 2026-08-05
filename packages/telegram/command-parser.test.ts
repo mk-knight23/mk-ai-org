@@ -275,7 +275,21 @@ test('renderHelp lists every command and no internals', () => {
   for (const spec of COMMAND_SPECS) {
     assert.ok(help.includes(spec.usage), `help omits ${spec.usage}`);
   }
-  for (const leak of ['TELEGRAM', 'secret', 'token', 'http://', 'https://', 'localhost']) {
+  for (const leak of ['TELEGRAM', 'secret', 'http://', 'https://', 'localhost']) {
     assert.ok(!help.includes(leak), `help leaked ${leak}`);
   }
+  // `<token>` is an ARGUMENT PLACEHOLDER — /approve and /reject require the operator
+  // to present the one-time token — so the ban on the word "token" is narrowed to the
+  // placeholder rather than dropped: every other mention is still a leak.
+  assert.equal(
+    help.split('<token>').join('').toLowerCase().includes('token'),
+    false,
+    'help mentions a token outside the argument placeholder',
+  );
+  // And no secret-shaped literal, whatever it is called.
+  assert.equal(
+    /[A-Za-z0-9_-]{20,}/.test(help),
+    false,
+    'help contains a long opaque literal that could be a real token',
+  );
 });

@@ -15,6 +15,7 @@ import type { TelegramTransport } from './transport.ts';
 import type { ApprovalLookup } from './approval-card.ts';
 import { asChatId, asId, asRecord, asText } from './update-narrow.ts';
 import { handleCallback } from './callback-handler.ts';
+import { handleTypedDecision } from './decision-handler.ts';
 
 export const REPORT_KINDS = [
   'status',
@@ -51,14 +52,48 @@ export interface ReportRequest {
   readonly taskId?: string;
 }
 
-export interface ControlRequest {
-  readonly kind: ControlKind;
+/**
+ * Proof that a decision may be applied: the approval it belongs to and the raw
+ * one-time token, which is exactly what `POST /approvals/:id/decide` requires.
+ *
+ * The token is the secret. It is never stored by this package, never logged, and
+ * never echoed back to the operator.
+ */
+export interface ApprovalEvidence {
+  /** The `:id` of the approval. Resolved from the token, never from operator text. */
+  readonly approvalId: string;
+  /** Raw one-time token, base64url per D-0008. Validated with core's helper. */
+  readonly token: string;
+}
+
+interface ControlRequestBase {
   readonly operator: string;
   readonly taskId?: string;
   readonly reason?: string;
   /** Present when the decision arrived through an inline keyboard button. */
   readonly viaCallback?: boolean;
 }
+
+/**
+ * An approve or reject. `approval` is REQUIRED, not optional: an optional token
+ * invites a caller to omit it and forces something downstream to decide what a
+ * missing one means, which is precisely the token-less decision path the task
+ * service refuses to expose (blocker B-17). Making it required means a decision
+ * without evidence cannot be constructed at all.
+ */
+export interface ApprovalControlRequest extends ControlRequestBase {
+  readonly kind: 'approve' | 'reject';
+  /** Always known for a decision: it comes from the verified approval record. */
+  readonly taskId: string;
+  readonly approval: ApprovalEvidence;
+}
+
+/** Controls that are not approval decisions and spend no token. */
+export interface OperationalControlRequest extends ControlRequestBase {
+  readonly kind: 'cancel' | 'emergency-stop' | 'resume';
+}
+
+export type ControlRequest = ApprovalControlRequest | OperationalControlRequest;
 
 /**
  * Implemented by the core task service (not by Team E). The dispatcher awaits
@@ -203,24 +238,35 @@ async function handleMessage(
       await reply(deps, chatId, message);
       return { kind: 'reported', report: 'task' };
     }
+    if (parsed.command === 'approve') {
+      const result = await handleTypedDecision(deps, {
+        decision: 'approve',
+        operator,
+        taskId: parsed.taskId,
+        token: parsed.token,
+      });
+      await reply(deps, chatId, result.message);
+      return result.outcome;
+    }
     const message = await deps.tasks.control({
-      kind: parsed.command,
+      kind: 'cancel',
       operator,
       taskId: parsed.taskId,
     });
     await reply(deps, chatId, message);
-    return { kind: 'controlled', control: parsed.command };
+    return { kind: 'controlled', control: 'cancel' };
   }
 
   if (parsed.ok && parsed.kind === 'reject') {
-    const message = await deps.tasks.control({
-      kind: 'reject',
+    const result = await handleTypedDecision(deps, {
+      decision: 'reject',
       operator,
       taskId: parsed.taskId,
+      token: parsed.token,
       reason: parsed.reason,
     });
-    await reply(deps, chatId, message);
-    return { kind: 'controlled', control: 'reject' };
+    await reply(deps, chatId, result.message);
+    return result.outcome;
   }
 
   const goal = parsed.ok && parsed.kind === 'goal' ? parsed.goal : text;

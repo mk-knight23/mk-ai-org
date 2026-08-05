@@ -41,8 +41,21 @@ export const FIXED_HOST_METRICS: HostMetrics = Object.freeze({
   queue_depth: 0,
 });
 
+/**
+ * Per-component health probe base URLs (blocker B-18). Set explicitly, exactly as the
+ * compose file sets them, so the harness exercises the configured path rather than any
+ * implicit loopback default — an implicit default is what made B-18 invisible.
+ */
+export const TEST_ENDPOINT_ENV: Readonly<Record<string, string>> = Object.freeze({
+  LITELLM_BASE_URL: 'http://litellm.invalid:4000',
+  N8N_BASE_URL: 'http://n8n.invalid:5678',
+  OPENCLAW_BASE_URL: 'http://openclaw.invalid:8787',
+  TASK_SERVICE_BASE_URL: 'http://task-service.invalid:8080',
+});
+
 export function testEnv(dir: string, overrides: Readonly<Record<string, string>> = {}): EnvBag {
   return Object.freeze({
+    ...TEST_ENDPOINT_ENV,
     DATABASE_URL: `file:${path.join(dir, 'state.sqlite')}`,
     TELEGRAM_WEBHOOK_SECRET: TEST_SECRET,
     TELEGRAM_ALLOWED_USER_IDS: [TEST_OPERATOR, TEST_DECIDER].join(','),
@@ -119,6 +132,11 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
         body: rawBody,
       }),
   });
+}
+
+/** Client options for the Telegram adapter, pointed at this harness's listener. */
+export function adapterClient(harness: Harness): { baseUrl: string; secret: string } {
+  return { baseUrl: harness.base, secret: TEST_SECRET };
 }
 
 export async function stopHarness(harness: Harness): Promise<void> {

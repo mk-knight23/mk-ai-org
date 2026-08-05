@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { APPROVAL_TTL_SECONDS, TOKEN_BYTES } from '../contracts/approval.ts';
+import { APPROVAL_TOKEN_CHARS, isWellFormedApprovalToken } from '../core/approval-service.ts';
 import {
   TELEGRAM_CALLBACK_DATA_MAX_BYTES,
   TOKEN_TEXT_LENGTH,
@@ -118,6 +120,37 @@ test('a generated token is base64url of the contracted byte length', () => {
   assert.equal(TOKEN_BYTES, 32);
   assert.match(token, /^[A-Za-z0-9_-]+$/);
   assert.notEqual(token, generateApprovalToken());
+});
+
+test('token shape comes from CORE, not from a copy of the rule kept here', () => {
+  // D-0008 changed the encoding once. If this layer ever grows its own regex or
+  // its own length, the two can drift and one of them will be validating the
+  // previous shape while still looking correct.
+  assert.equal(TOKEN_TEXT_LENGTH, APPROVAL_TOKEN_CHARS);
+
+  const genuine = generateApprovalToken();
+  const candidates = [
+    genuine,
+    randomBytes(TOKEN_BYTES).toString('hex'), // the pre-D-0008 encoding
+    randomBytes(TOKEN_BYTES).toString('base64'), // padded, wrong alphabet
+    'A'.repeat(APPROVAL_TOKEN_CHARS - 1),
+    `${'A'.repeat(APPROVAL_TOKEN_CHARS - 1)}+`,
+    '',
+  ];
+  for (const candidate of candidates) {
+    const coreSaysWellFormed = isWellFormedApprovalToken(candidate);
+    let accepted = false;
+    try {
+      accepted = parseCallbackData(buildCallbackData('approve', candidate)).ok;
+    } catch {
+      accepted = false; // over the 64-byte limit: still a refusal
+    }
+    assert.equal(
+      accepted,
+      coreSaysWellFormed,
+      `this layer and core disagree about a token of length ${candidate.length}`,
+    );
+  }
 });
 
 test('callback data round-trips and fits the Telegram 64-byte limit', () => {

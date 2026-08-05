@@ -37,14 +37,14 @@ $ cd "/Users/mkazi/AI Automation July/mk-ai-org" && node --test "tests/redteam/*
 ✔ J5: a zero-token estimate is $0, not a refusal — the guard is not over-eager (0.111542ms)
 ✔ J5: judgeBudget checks blocking conditions before warning conditions (0.117625ms)
 ✔ J5: the frozen budget envelope matches the stated Phase 1 policy (0.074ms)
-ℹ tests 221
+ℹ tests 229
 ℹ suites 0
-ℹ pass 221
+ℹ pass 229
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 417.741541
+ℹ duration_ms 852.079541
 ```
 
 ```
@@ -62,11 +62,11 @@ Per-file breakdown, each re-run individually:
 ```
 tests/redteam/j1-cross-package-contracts.test.ts ℹ tests 34 ℹ pass 34 ℹ fail 0
 tests/redteam/j2-n8n-validator.test.ts           ℹ tests 24 ℹ pass 24 ℹ fail 0
-tests/redteam/j3-failure-injection.test.ts       ℹ tests 26 ℹ pass 26 ℹ fail 0
+tests/redteam/j3-failure-injection.test.ts       ℹ tests 32 ℹ pass 32 ℹ fail 0
 tests/redteam/j4-approval-attacks.test.ts        ℹ tests 34 ℹ pass 34 ℹ fail 0
 tests/redteam/j4-findings.test.ts                ℹ tests  8 ℹ pass  8 ℹ fail 0
 tests/redteam/j4-injection.test.ts               ℹ tests 27 ℹ pass 27 ℹ fail 0
-tests/redteam/j4-telegram-auth.test.ts           ℹ tests 28 ℹ pass 28 ℹ fail 0
+tests/redteam/j4-telegram-auth.test.ts           ℹ tests 30 ℹ pass 30 ℹ fail 0
 tests/redteam/j5-cost-and-loops.test.ts          ℹ tests 40 ℹ pass 40 ℹ fail 0
 ```
 
@@ -74,14 +74,14 @@ Whole-repository suite, re-run by Team J for the J6 audit:
 
 ```
 $ node --test "packages/**/*.test.ts" "automation/**/*.test.ts" "tests/**/*.test.ts"
-ℹ tests 910
+ℹ tests 958
 ℹ suites 0
-ℹ pass 910
+ℹ pass 958
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 7438.866459
+ℹ duration_ms 4532.426375
 ```
 
 ### Decision D-0008 — approval token encoding, and Team J's response
@@ -142,6 +142,96 @@ and Telegram:
   The seam is now verified in **both** directions.
 - `J2 SEAM: entropy was preserved, not traded away, when the encoding changed` — 50 minted tokens
   must each decode to `TOKEN_BYTES`, so a future "just make it shorter" cannot land silently.
+
+### Type checking — a verification that had never run
+
+A check-only `tsconfig.json` (`noEmit`, `erasableSyntaxOnly`) now exists. Node strips types without
+checking them, so until now every type in this repo was documentation, not enforcement — the same
+category as Team J's NUL finding: a verification nobody had ever seen fire. It found real errors
+that 900+ passing tests could not see.
+
+TypeScript is deliberately **not** a project dependency; the zero-dependency invariant is intact.
+The check runs from a scratch toolchain outside the repo:
+
+```
+$ TC="<scratchpad>/typecheck"
+$ "$TC/node_modules/.bin/tsc" --noEmit --typeRoots "$TC/node_modules/@types"
+$ echo $?
+2
+```
+
+**One error was Team J's**, and it mattered more than a normal annotation nit:
+
+```
+tests/redteam/j4-telegram-auth.test.ts(548,46): error TS2345:
+  Type '{ "x-telegram-bot-api-secret-token"?: undefined }' is not assignable to
+  'Record<string, string>' — Property is incompatible with index signature.
+```
+
+An inline fixture array modelled "header absent" as `{ headers: {} }` alongside branches that set
+the header, so TypeScript widened the element type to one where the header value *may be undefined*.
+That is the wrong shape for a test whose entire subject is the difference between an absent header
+and a present one. Fixed by giving the fixture a named `WebhookAttempt` interface with
+`headers: Record<string, string>`, so "absent" is modelled by **omitting the key**.
+
+Fixing the type surfaced a genuine coverage gap, so Team J added two tests for states the loose type
+had been blurring — both are distinct branches of `readHeader` that were previously unexercised:
+
+| Test | Why it is a real state, not a synthetic one |
+|---|---|
+| `a header KEY PRESENT with an undefined value is rejected, like an absent key` | Three states exist, not two. An absent key never enters the lookup loop; a present-but-undefined key does and must hit the explicit `value === undefined` guard. Node's real `IncomingHttpHeaders` permits undefined values, so this is reachable in production. Both must fail closed with `missing_header`. |
+| `duplicate secret headers cannot smuggle a valid value past the check` | `readHeader` takes `value[0]` when a header arrives twice. Pins that an attacker cannot get a good value honoured from a later position (`['wrong', GOOD]`, `['', GOOD]`), plus the empty-array case — with a control proving a single correct value still passes, so the test is not vacuous. |
+
+Team J then swept its own suite for the same pattern. No further instances: every fixture array now
+carries an explicit element-type annotation, and the only remaining `: undefined` values are
+correct (`findByTokenHash` genuinely returns `ApprovalRecord | undefined`, and the new `HeaderBag`
+fixture is deliberately typed to permit it).
+
+**Errors observed and their resolution.** The Program Director reported 8; Team J observed **7** on
+first run, **2** after fixing its own, and **0** on the final run — the other agents were fixing
+theirs concurrently throughout. Errors Team J saw but did not touch, per scope:
+
+| File | Error | Owner | Final state |
+|---|---|---|---|
+| `packages/core/sql/pg-client.ts(269,30)` | TS2307 — cannot find module `pg` | Team C | fixed by owner |
+| `packages/reliability/retry.ts(249,12)` | TS4114 — missing `override` modifier | Team I | fixed by owner |
+| `packages/task-service/telegram-adapter.test.ts(131,41)` | TS2345 — missing `approval` property | Task Service | fixed by owner |
+| `packages/task-service/wiring.ts(170,7)` | TS2353 — unknown `selfBaseUrl` property | Task Service | fixed by owner |
+| `automation/n8n/validate-workflows.test.ts(159,13)` | TS2352 — `N8nNode` → `Record<string, unknown>` cast lacks an index signature | Team F | fixed by owner |
+| `packages/gateway/eval-tasks.ts(52,14)` | TS2322 — heterogeneous `json_shape` grader literals widen `required` to include `undefined`. **Same root cause as Team J's own error**: an inferred union across object literals with differing keys | Team D | fixed by owner |
+
+**The whole repository now type-checks clean: `tsc --noEmit` exits 0.**
+
+Before quoting that clean verdict, Team J validated that the checker actually fires — a planted
+`const x: string = 42` produced `TS2322` and exit 2. That step exists because of the NUL incident
+below: a clean result from a detector nobody has watched fail is not evidence.
+
+### Blocker B-18 — per-component health endpoints, and Team J's response
+
+Team I found that `runHealthChecks` took ONE `host` for every component, so inside Compose the
+litellm, n8n and openclaw probes all resolved to `127.0.0.1` in the task-service container and
+reported critical while the services were healthy. A health check that is always red is worse than
+none: a real outage becomes indistinguishable from the normal state. `HealthDeps` now requires an
+`endpoints` object with one base URL per HTTP component, with **no implicit fallback** — an
+unconfigured component reports critical and names its environment variable.
+
+Two Team J tests failed as a result. The tests were right; the local `healthDeps()` fixture predated
+the change and supplied no endpoints, so all four HTTP probes correctly reported
+`endpoint not configured`. Fixed with the explicit single-host opt-in `endpoints: loopbackEndpoints()`,
+which builds `127.0.0.1` URLs from the frozen `SERVICE_PORTS`. The hang-resistance assertions are
+unchanged.
+
+Team J then added **six** tests for the new configuration surface, because a fail-loud path is only
+worth having if it is proven to fail loud:
+
+| Test | Property pinned |
+|---|---|
+| `an unconfigured endpoint reports critical and NAMES the missing variable` | all 4 components × `undefined`/`''`/whitespace; the component still **appears** in the report (silently dropping it is how a dependency vanishes while looking fine) |
+| `a misconfigured endpoint is DISTINGUISHABLE from a genuine outage` | Team I's flagged residual risk: both are `critical`, so an alert rule reading `status` alone cannot separate them. Pins that the **detail** strings differ and each is self-describing, so alerting can branch on detail |
+| `a malformed or non-HTTP endpoint reports critical without echoing the value` | 6 bad forms (not-a-URL, relative, bare host, ftp:, file:, embedded credentials) — each critical, each naming the variable, **none echoing the configured value** |
+| `a credential in an endpoint never reaches the persisted health.check event` | the detail lands in a persisted, forwarded event; a misconfigured URL is exactly where a credential gets pasted. Asserts the password appears nowhere in the report **or** the event |
+| `one misconfigured component does not suppress the healthy ones` | isolation — the other three still report healthy |
+| `loopbackEndpoints covers every HTTP component and uses the frozen SERVICE_PORTS` | no component omitted; ports derived from the contract, not rewritten |
 
 ### Secrets-gate self-correction
 
@@ -282,12 +372,13 @@ counts to what was claimed.
 | E-09 `scripts/scan-secrets.ts` | exit **0**, `secrets-scan: CLEAN` |
 | E-10 scanner self-tests | `tests 8 / pass 8 / fail 0` — the scanners provably can fail |
 | E-12 shell syntax | 6/6 scripts pass `bash -n` |
-| Whole repo | `tests 839 / pass 839 / fail 0` |
+| Whole repo | `tests 958 / pass 958 / fail 0` |
+| Type check (scratch toolchain, not a repo dependency) | `tsc --noEmit` exits **0** — whole repo clean; checker validated against a planted error first |
 
 ### Stale artifact
 
 `coordination/evidence/gate-report.{txt,json}` reports `redteam-tests 195 passed` and
-`Automated tests executed by this run: 815 passed`. Current reality is **221** and **910**.
+`Automated tests executed by this run: 815 passed`. Current reality is **229** and **958**.
 The report is stale, not wrong-in-kind — it was generated at 22:54 before Team J's last two files
 landed. **Team J did not regenerate it**, because `coordination/evidence/` is outside Team J's
 ownership. Owner action: re-run `node scripts/run-gates.ts`.
@@ -350,7 +441,15 @@ described as working end-to-end, `staging_verified` or `production_verified` whi
    secret-request detection needs re-attacking at the worker boundary, not just the router.
 5. **The approval-gate corpus gap (O-1)** means replay/approval ordering for side-effecting
    workflows rests on a single workflow. Any new side-effecting workflow must be re-audited.
-6. Team J did not attack the OpenClaw adapter, the Postgres adapter, the eval harness, or the
+6. **A wrong-but-well-formed health endpoint yields a green probe against the wrong service.**
+   `resolveEndpoint` validates syntax, scheme and absence of credentials, but nothing can confirm
+   that `LITELLM_BASE_URL` actually points at LiteLLM rather than at some other host that happens
+   to answer 200 on the probe path. No offline test can catch this — it needs a real deployment
+   plus an identity assertion in the probe response (a service name or version in the health body,
+   checked by the probe). Recorded at Team I's request. Related: a misconfiguration and a genuine
+   outage both surface as `critical` and are separable only by the detail string, which the new
+   test above pins but which any alert rule must be written to respect.
+7. Team J did not attack the OpenClaw adapter, the Postgres adapter, the eval harness, or the
    backup/restore scripts beyond their syntax — those remain unattacked surface.
 
 ### Note on a recurring program-level failure mode
@@ -380,7 +479,7 @@ migration, configuration or other team's artifact was touched, so there is nothi
 ## 8. Next action
 
 Owner: re-run `node scripts/run-gates.ts` so `coordination/evidence/gate-report.{txt,json}` reflects
-221 red-team tests and 910 total, then ask Team C to refresh the stale verbatim block in
+229 red-team tests and 958 total, then ask Team C to refresh the stale verbatim block in
 `coordination/status/team-c.md` (114 → 122).
 
 Team J's own process lesson, worth propagating: **validate a verification step against a positive

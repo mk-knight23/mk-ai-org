@@ -1,0 +1,39 @@
+{
+  "//": [
+    "Type CHECKING only — this project never compiles. Node 24+ runs the .ts files directly by",
+    "stripping types, which does not type-check them, so without this step every type in the repo",
+    "is documentation rather than enforcement. Team I hit exactly that: it made HealthDeps.endpoints",
+    "required, which broke a call site in another package, and nothing caught it because there was",
+    "no checker.",
+    "",
+    "TypeScript is deliberately NOT a dependency of this project. CI runs it with npx so the",
+    "zero-dependency invariant (no node_modules, no lockfile) still holds.",
+    "",
+    "erasableSyntaxOnly is the important flag: it mechanically enforces the no-enum / no-namespace /",
+    "no-parameter-properties rule that every team was previously asked to honour by hand and that was",
+    "verified with grep. A convention a machine checks is a rule; one a human checks is a hope."
+  ],
+  "compilerOptions": {
+    "target": "es2023",
+    "lib": ["es2023"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": ["node"],
+
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+
+    "strict": true,
+    "noUncheckedIndexedAccess": false,
+    "exactOptionalPropertyTypes": false,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true
+  },
+  "include": ["packages/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts", "automation/**/*.ts"],
+  "exclude": ["node_modules"]
+}

@@ -246,7 +246,8 @@ export class RetryExhaustedError extends Error {
   readonly attempts: number;
   readonly stop_reason: RetryStopReason;
   readonly failure_class: FailureClass | null;
-  readonly cause: unknown;
+  /** Narrows the optional `Error.cause` to a value this class always sets. */
+  override readonly cause: unknown;
   constructor(outcome: RetryOutcome<unknown>) {
     super(outcome.reason);
     this.name = 'RetryExhaustedError';

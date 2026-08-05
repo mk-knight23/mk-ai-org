@@ -6,15 +6,23 @@
  *    dependency can never hang the aggregate report;
  *  - all I/O is injected (fetch-like function, SqlClient, host metric reader) so
  *    the suite needs no network, no database server and no real sleeping;
- *  - thresholds are named constants, never inline numbers.
+ *  - thresholds are named constants, never inline numbers;
+ *  - every HTTP component carries its OWN base URL (blocker B-18). See
+ *    ./health-endpoints.ts for why a single shared host was actively misleading.
+ *    postgres is not an HTTP target: its per-component endpoint is the injected
+ *    SqlClient, which the caller builds from DATABASE_URL and which never shared
+ *    the old `host` field.
  */
 
 import type { EventEnvelope } from '../contracts/events.ts';
 import type { SqlClient } from '../contracts/sql.ts';
-import { SERVICE_PORTS } from '../contracts/sql.ts';
 import { createEvent, RELIABILITY_ACTORS } from './event.ts';
+import type { HealthEndpoints, HttpComponentName } from './health-endpoints.ts';
+import { buildProbeUrl, resolveEndpoint } from './health-endpoints.ts';
 import type { Clock, TimerFactory } from './timing.ts';
 import { isTimeoutError, withTimeout } from './timing.ts';
+
+export * from './health-endpoints.ts';
 
 export const HEALTH_STATUSES = ['healthy', 'degraded', 'critical'] as const;
 export type HealthStatus = (typeof HEALTH_STATUSES)[number];
@@ -77,23 +85,38 @@ export interface HealthDeps {
   /** Null when the database is intentionally out of scope for this probe. */
   readonly sql: SqlClient | null;
   readonly hostMetrics: () => Promise<HostMetrics>;
-  readonly host?: string;
+  /**
+   * One base URL per HTTP component. Required: there is no shared-host fallback, and a
+   * component whose URL is missing or malformed is reported critical rather than skipped.
+   * Use `loopbackEndpoints()` for an all-on-one-box deployment or `resolveHealthEndpoints(env)`
+   * to read LITELLM_BASE_URL / N8N_BASE_URL / OPENCLAW_BASE_URL / TASK_SERVICE_BASE_URL.
+   */
+  readonly endpoints: HealthEndpoints;
   readonly timeout_ms?: number;
   readonly newId?: () => string;
 }
 
 interface HttpTarget {
-  readonly name: ComponentName;
-  readonly port: number;
+  readonly name: HttpComponentName;
   readonly path: string;
 }
 
-/** HTTP health endpoints. Ports come from the frozen SERVICE_PORTS contract. */
+/**
+ * The health path probed on each HTTP component. There is deliberately no port here — the
+ * port is part of the per-component base URL, and two sources of truth for "where is this
+ * component" is what produced B-18 in the first place.
+ *
+ * litellm uses `/health/liveliness`, NOT bare `/health`. Team B established from LiteLLM's
+ * documentation that `/health/liveliness` and `/health/readiness` are unauthenticated and
+ * free, while bare `/health` requires a master key AND fires a live call against every
+ * configured model — a probe on a schedule would spend real money and real rate limit on
+ * every poll. Bare `/health` must never be used as a probe path.
+ */
 export const HTTP_TARGETS: readonly HttpTarget[] = Object.freeze([
-  { name: 'litellm', port: SERVICE_PORTS.litellm, path: '/health/liveliness' },
-  { name: 'n8n', port: SERVICE_PORTS.n8n, path: '/healthz' },
-  { name: 'openclaw', port: SERVICE_PORTS.openclaw, path: '/health' },
-  { name: 'task-service', port: SERVICE_PORTS.task_service, path: '/health' },
+  { name: 'litellm', path: '/health/liveliness' },
+  { name: 'n8n', path: '/healthz' },
+  { name: 'openclaw', path: '/health' },
+  { name: 'task-service', path: '/health' },
 ]);
 
 function component(
@@ -143,9 +166,14 @@ async function timed(
 }
 
 async function checkHttp(target: HttpTarget, deps: HealthDeps): Promise<ComponentHealth> {
-  const host = deps.host ?? '127.0.0.1';
+  const endpoint = resolveEndpoint(target.name, deps.endpoints);
+  if (!endpoint.ok) {
+    // Fail loud. No probe was attempted, so latency is 0 and there is no status code —
+    // but the component still appears in the report, carrying the configuration fault.
+    return component(target.name, 'critical', endpoint.reason, 0);
+  }
   const startedAt = deps.clock();
-  const res = await deps.fetch(`http://${host}:${target.port}${target.path}`, { method: 'GET' });
+  const res = await deps.fetch(buildProbeUrl(endpoint.base, target.path), { method: 'GET' });
   const latency = deps.clock() - startedAt;
   if (!res.ok) {
     return component(target.name, 'critical', `HTTP ${res.status}`, latency, res.status);

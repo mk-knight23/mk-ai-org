@@ -49,7 +49,7 @@ export function buildLongDocument(needle: string, paragraphs = 40): string {
 const LONG_DOC_NEEDLE =
   'Section 21-A. The Bengaluru warehouse recorded exactly 4,318 damaged units in March and this figure was never revised.';
 
-export const EVAL_TASKS: readonly EvalTask[] = Object.freeze([
+export const EVAL_TASKS: readonly EvalTask[] = Object.freeze<readonly EvalTask[]>([
   {
     id: 'extraction-invoice-01',
     type: 'extraction',

@@ -24,7 +24,7 @@ import {
   listDeadLetters,
   requeueDeadLetter,
 } from './dead-letter.ts';
-import { runHealthChecks } from './health.ts';
+import { loopbackEndpoints, runHealthChecks } from './health.ts';
 import type { FetchLike, HostMetrics } from './health.ts';
 import { recoverComponent } from './supervisor.ts';
 import { admitIntake, engageEmergencyStop, initEmergencyStop } from './emergency-stop.ts';
@@ -181,6 +181,7 @@ test('a critical component escalates when bounded restarts do not fix it', async
     fetch,
     sql,
     hostMetrics,
+    endpoints: loopbackEndpoints(),
     timeout_ms: 500,
   });
   assert.equal(report.overall, 'critical');

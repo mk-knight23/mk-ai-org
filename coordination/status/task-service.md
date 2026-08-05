@@ -26,10 +26,10 @@ tested packages rather than reimplementing them.
 | `approval-routes.ts` | 199 | Contract 4 handlers: create, decide, and both payload-hash forms. |
 | `routes.ts` | 213 | Task handlers, the route table, the segment matcher. |
 | `server.ts` | 251 | `node:http` plumbing and the container entrypoint. Auth-before-body, body cap, JSON guard, graceful SIGTERM. |
-| `probes.ts` | 81 | Host metrics (`statfs`/`os`) and the self-check short circuit for the health aggregate. |
+| `probes.ts` | 133 | Host metrics (`statfs`/`os`) and the self-probe short circuit, matched by ORIGIN and effective port so a defaulted port cannot make `/health` recurse. |
 | `telegram-adapter.ts` | 223 | Satisfies `dispatcher.ts`'s `TaskService`, `ApprovalLookup` and `currentPayloadHash`. |
 | `test-support.ts` | 199 | Harness: real listener, real on-disk SQLite, real `fetch`. |
-| `*.test.ts` (6 files) | 1,381 | 60 tests. |
+| `*.test.ts` (8 files) | 1,791 | 71 tests. |
 
 Zero npm dependencies. Node stdlib only (`node:http`, `node:crypto`, `node:sqlite`, `node:fs`,
 `node:os`, `node:test`, `node:assert/strict`). Erasable TypeScript syntax only; every relative
@@ -101,85 +101,118 @@ default; `http-surface.test.ts` enumerates the table itself, so a new route cann
 
 ```
 $ cd "/Users/mkazi/AI Automation July/mk-ai-org" && node --test "packages/task-service/**/*.test.ts"
-✔ a different allowlisted operator can approve, and the decision is recorded (72.698833ms)
-✔ the requester cannot decide their own approval (68.819875ms)
-✔ a decider outside TELEGRAM_ALLOWED_USER_IDS is refused (23.0315ms)
-✔ a wrong token of the correct shape is refused, and the approval stays pending (24.019375ms)
-✔ approving one payload approves nothing else: a changed goal is a payload_mismatch (24.210042ms)
-✔ a token is single use: the second decision is refused (25.619375ms)
-✔ payload-hash returns the FULL bound hash and reports a match (19.820292ms)
-✔ payload-hash fails closed for an unknown approval id (11.679917ms)
-✔ payload-hash reports a mismatch once the underlying task changes (17.809958ms)
-✔ POST /approvals binds to the stored task, not to a caller-supplied payload (19.549333ms)
-✔ POST /approvals refuses an action outside ACTIONS_REQUIRING_APPROVAL (13.490042ms)
-✔ every required name is missing-checked, one at a time (1.992625ms)
-✔ TELEGRAM_ALLOWED_USER_IDS must be DEFINED but may be empty (0.968208ms)
-✔ the service reads only names that already exist in .env.example (0.407792ms)
-✔ a PostgreSQL DATABASE_URL is refused, and the refusal echoes none of the value (0.342334ms)
-✔ a sqlite: or file: URL yields the absolute state path (0.236708ms)
-✔ the port comes from the frozen SERVICE_PORTS contract, not from the environment (0.142334ms)
-✔ policy flags must be exactly true or false (0.494334ms)
-✔ a too-short shared secret fails startup (0.168917ms)
-✔ describeConfig is safe to log: no secret, no path, no operator id (0.944041ms)
-✔ every route that requires the shared secret rejects a missing or wrong one (187.625625ms)
-✔ the probe paths answer without a secret, because infrastructure calls them that way (34.33125ms)
-✔ an oversized body is a clean 413 (14.860541ms)
-✔ malformed JSON is a 400 and never takes the process down (24.448291ms)
-✔ an unknown route is a 404 with no detail (13.399333ms)
-✔ no response body contains the shared secret or any environment value (30.178083ms)
-✔ reads answer: a task by id, a list by state, and an unknown state is refused (21.30475ms)
-✔ the internal routes n8n calls answer honestly about what they did (26.115583ms)
-✔ state survives a process-level restart: the database is closed and reopened (20.127583ms)
-✔ MK_EMERGENCY_STOP=true at boot engages the durable stop (9.856958ms)
-✔ shutdown is graceful: the listener stops and the database is closed (9.239458ms)
-✔ intake accepts a valid envelope, returns a task id, and persists exactly one task (73.974834ms)
-✔ the same idempotency_key posted twice yields one task row and the same id (29.912209ms)
-✔ an email intent parks the task behind an approval and returns the one-time token once (23.85375ms)
-✔ intake is refused while emergency-stopped, and /health and /status still answer (40.660084ms)
-✔ a controlled resume reopens intake (27.721917ms)
-✔ intake is blocked when the month has already reached the hard stop (13.662958ms)
-✔ intake is blocked when the chosen model is unpriceable (14.65425ms)
-✔ a malformed envelope is refused before anything is written (16.420333ms)
-✔ a caller-supplied risk cannot go below the intent risk floor (17.534083ms)
-✔ a worker report drives the transition the service decides on (82.495042ms)
-✔ a worker reporting success does NOT by itself mark the task completed (67.380708ms)
-✔ an illegal transition is refused with an error naming both states, and nothing changes (27.006542ms)
-✔ the cost row and the transition are atomic: ledger sum equals tasks.spent_usd (32.322125ms)
-✔ an unpriceable model refuses the whole report: no cost row, no transition, dead-lettered (24.139917ms)
-✔ a model that is not in the registry is refused rather than assigned a provider (21.462042ms)
-✔ needs_approval creates a gate without transitioning the task (23.767167ms)
-✔ a report for an unknown task is a 404 and writes nothing (12.105625ms)
-✔ an unknown outcome is a 400 (17.725834ms)
-✔ the adapter exposes exactly the three methods the dispatcher calls (26.209333ms)
-✔ submit creates a task through HTTP and is idempotent per Telegram update (94.734542ms)
-✔ submit surfaces a refusal instead of inventing a task id (25.823584ms)
-✔ report answers the reads it can and refuses to fake the ones it cannot (17.215333ms)
-✔ control stops and resumes the system, and refuses a token-less approval (22.279583ms)
-✔ the payload-hash resolver returns a real sha256, and a refusal sentinel otherwise (25.457458ms)
-✔ the in-process ApprovalLookup finds a core-issued approval by its token hash (25.707916ms)
-✔ a core-minted token fits Telegram callback data (16.734125ms)
-✔ a hex encoding of the same entropy would exceed the callback budget (15.999583ms)
-✔ a real token passes end to end through the adapter, callback data and verifier (33.392709ms)
-✔ a malformed token hash is not looked up at all (7.279625ms)
-ℹ tests 60
+✔ a different allowlisted operator can approve, and the decision is recorded (100.181667ms)
+✔ the requester cannot decide their own approval (175.443083ms)
+✔ a decider outside TELEGRAM_ALLOWED_USER_IDS is refused (27.87725ms)
+✔ a wrong token of the correct shape is refused, and the approval stays pending (107.200625ms)
+✔ approving one payload approves nothing else: a changed goal is a payload_mismatch (57.206667ms)
+✔ a token is single use: the second decision is refused (32.705875ms)
+✔ payload-hash returns the FULL bound hash and reports a match (31.151125ms)
+✔ payload-hash fails closed for an unknown approval id (15.272958ms)
+✔ payload-hash reports a mismatch once the underlying task changes (22.308333ms)
+✔ POST /approvals binds to the stored task, not to a caller-supplied payload (25.274666ms)
+✔ POST /approvals refuses an action outside ACTIONS_REQUIRING_APPROVAL (17.062125ms)
+✔ every required name is missing-checked, one at a time (6.81775ms)
+✔ TELEGRAM_ALLOWED_USER_IDS must be DEFINED but may be empty (5.446708ms)
+✔ the service reads only names that already exist in .env.example (0.892ms)
+✔ a PostgreSQL DATABASE_URL is refused, and the refusal echoes none of the value (1.687875ms)
+✔ a sqlite: or file: URL yields the absolute state path (0.822292ms)
+✔ the port comes from the frozen SERVICE_PORTS contract, not from the environment (0.211625ms)
+✔ policy flags must be exactly true or false (2.710334ms)
+✔ a too-short shared secret fails startup (0.415042ms)
+✔ describeConfig is safe to log: no secret, no path, no operator id (0.65025ms)
+✔ every component appears in the report when endpoints are configured and answering (111.72775ms)
+✔ a missing endpoint reports critical NAMING the variable, and never disappears (107.221959ms)
+✔ a malformed endpoint is reported without echoing the configured value (59.7055ms)
+✔ config resolves the endpoints once, and reports only which are configured (1.21625ms)
+✔ effectivePort resolves a defaulted port from the scheme (0.248334ms)
+✔ a self probe is recognised even when the base URL omits its port (0.195417ms)
+✔ a self probe is recognised by port when no base URL is configured (0.264291ms)
+✔ the self-aware fetch answers itself locally and delegates everything else (0.366125ms)
+✔ /health stays answerable and self-consistent while emergency-stopped (122.913542ms)
+✔ every route that requires the shared secret rejects a missing or wrong one (384.772708ms)
+✔ the probe paths answer without a secret, because infrastructure calls them that way (63.576959ms)
+✔ an oversized body is a clean 413 (23.28025ms)
+✔ malformed JSON is a 400 and never takes the process down (30.323167ms)
+✔ an unknown route is a 404 with no detail (18.817709ms)
+✔ no response body contains the shared secret or any environment value (38.069291ms)
+✔ reads answer: a task by id, a list by state, and an unknown state is refused (27.685291ms)
+✔ the internal routes n8n calls answer honestly about what they did (35.442416ms)
+✔ state survives a process-level restart: the database is closed and reopened (50.648167ms)
+✔ MK_EMERGENCY_STOP=true at boot engages the durable stop (24.77725ms)
+✔ shutdown is graceful: the listener stops and the database is closed (42.015417ms)
+✔ intake accepts a valid envelope, returns a task id, and persists exactly one task (124.158708ms)
+✔ the same idempotency_key posted twice yields one task row and the same id (110.9305ms)
+✔ an email intent parks the task behind an approval and returns the one-time token once (131.5855ms)
+✔ intake is refused while emergency-stopped, and /health and /status still answer (43.665875ms)
+✔ a controlled resume reopens intake (32.707167ms)
+✔ intake is blocked when the month has already reached the hard stop (17.111916ms)
+✔ intake is blocked when the chosen model is unpriceable (14.2485ms)
+✔ a malformed envelope is refused before anything is written (21.318791ms)
+✔ a caller-supplied risk cannot go below the intent risk floor (21.3255ms)
+✔ a worker report drives the transition the service decides on (157.643ms)
+✔ a worker reporting success does NOT by itself mark the task completed (140.747625ms)
+✔ an illegal transition is refused with an error naming both states, and nothing changes (35.387292ms)
+✔ the cost row and the transition are atomic: ledger sum equals tasks.spent_usd (35.20725ms)
+✔ an unpriceable model refuses the whole report: no cost row, no transition, dead-lettered (35.912292ms)
+✔ a model that is not in the registry is refused rather than assigned a provider (51.593958ms)
+✔ needs_approval creates a gate without transitioning the task (44.698125ms)
+✔ a report for an unknown task is a 404 and writes nothing (15.593125ms)
+✔ an unknown outcome is a 400 (25.607917ms)
+✔ the adapter exposes exactly the three methods the dispatcher calls (39.1995ms)
+✔ submit creates a task through HTTP and is idempotent per Telegram update (81.782541ms)
+✔ submit surfaces a refusal instead of inventing a task id (109.808083ms)
+✔ report answers the reads it can and refuses to fake the ones it cannot (87.196583ms)
+✔ control stops and resumes the system (81.661334ms)
+✔ control applies a decision when it carries real approval evidence (37.510459ms)
+✔ control refuses a decision whose evidence is wrong, self-issued, or absent (41.917084ms)
+✔ the payload-hash resolver returns a real sha256, and a refusal sentinel otherwise (87.508ms)
+✔ the in-process ApprovalLookup finds a core-issued approval by its token hash (86.099375ms)
+✔ a core-minted token fits Telegram callback data (96.8375ms)
+✔ a hex encoding of the same entropy would exceed the callback budget (91.137667ms)
+✔ a real token passes end to end through the adapter, callback data and verifier (126.813166ms)
+✔ a malformed token hash is not looked up at all (11.889542ms)
+ℹ tests 71
 ℹ suites 0
-ℹ pass 60
+ℹ pass 71
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 744.803375
+ℹ duration_ms 1481.425417
 ```
 
 Whole-repository suite after this change: `node --test "packages/**/*.test.ts" "tests/**/*.test.ts"`
-→ **tests 874, pass 874, fail 0**, and three consecutive runs at
-`--test-concurrency=16` are also 874/874. Nothing outside this package was touched or broken.
+→ **tests 922, pass 922, fail 0**. Nothing outside this package was touched or broken.
+
+### Type check (new gate)
+
+```
+$ TC=<scratch toolchain>
+$ "$TC/node_modules/.bin/tsc" --noEmit --typeRoots "$TC/node_modules/@types"
+(no output)
+exit 0 — 0 errors, of which 0 in packages/task-service
+```
+
+TypeScript 5.9.3, run from the scratch toolchain; it is deliberately NOT a repository
+dependency, so the zero-dependency invariant is intact. `tsc --listFiles` confirms 21
+`packages/task-service` files are in the program, so this is real coverage rather than an
+empty pass. The two errors this package owned are cleared:
+
+- `control.ts(173,26)` — `endpoints` missing from `HealthDeps`. Fixed by the B-18 wiring below.
+- `telegram-adapter.test.ts(131,41)` — `approval` missing from `ApprovalControlRequest`. Fixed
+  by carrying real evidence, now that Team E has closed B-17.
+
+Worth recording: **both were invisible to 900+ passing tests.** The first was a genuine
+runtime defect — every HTTP component would have reported critical in production — and no
+test caught it because the tests inject their own deps. Type checking found in seconds what
+the suite structurally could not.
 
 ### Policy gates
 
 ```
 $ node scripts/scan-prohibited-providers.ts
-scanned 186 file(s), excluded 6 path(s) by policy, skipped 0
+scanned 194 file(s), excluded 6 path(s) by policy, skipped 0
 PASS: no prohibited provider references found
 exit=0
 
@@ -253,16 +286,36 @@ happened is a container build or a `docker compose up` — see **Not verified**.
   pins the minted token's shape against core's constant. The `token_hash` assertions are unchanged
   and still expect 64 hex characters, because the stored value is a sha256 digest, which D-0008 does
   not touch — noted in `telegram-adapter.ts` so nobody "fixes" that regex later.
-- **B-17 — `ControlRequest` carries no approval token.** `dispatcher.control({kind:'approve'})`
-  cannot be applied, because this service exposes no token-less decision path — that path would
-  bypass Contract 4 for anyone who reached the port. The adapter returns an explicit refusal that
-  names `POST /approvals/:id/decide`. Closing this needs a `token` field on Team E's interface.
-  Recorded as a blocker by the Program Director; not fixed here.
-- **B-18 — `runHealthChecks` probes one host for all components.** `HealthDeps.host` is a single
-  value, so inside compose the peer checks (`mk-litellm`, `mk-n8n`, `mk-openclaw`) will be
-  attempted against `127.0.0.1` and report critical. `.env.example` declares no per-component host
-  name, so this service cannot fix it without inventing one. Reliability owns the shape. Recorded
-  as a blocker by the Program Director; not fixed here.
+- **B-17 — CLOSED by Team E, in the direction this package argued for.** `ControlRequest` is
+  now a discriminated union: an approve/reject carries a REQUIRED
+  `approval: {approvalId, token}`, so a token-less decision cannot be constructed at all.
+  The adapter therefore applies decisions for real, by spending the token on
+  `POST /approvals/:id/decide` — no token-less path was added here, because that path would
+  bypass Contract 4 for anyone who reached the port. A runtime guard still refuses malformed
+  evidence, since a JavaScript caller can ignore the type; tested three ways (valid evidence
+  applies, wrong token refuses with `token_mismatch`, self-approval refuses with
+  `self_approval`, and absent evidence refuses without crashing — the approval stays pending
+  in every refused case).
+- **B-18 — CLOSED by Team I; wired through here.** `HealthDeps` now requires one base URL
+  per HTTP component. This service resolves them ONCE in `config.ts` via
+  `resolveHealthEndpoints(env)`, alongside every other environment read, so no handler
+  touches `process.env`; `wiring.ts` carries them onto `Services` (overridable for tests) and
+  `control.healthReport` passes them to `runHealthChecks`. The four names are deliberately
+  NOT in the required set: an unset endpoint is not a startup failure, it surfaces at probe
+  time as that component reporting critical and naming the variable. Making them required
+  would make that fail-loud path unreachable. `describeConfig` reports which endpoints are
+  configured by NAME only — a base URL is environment data and a misconfigured one can carry
+  credentials.
+- **A real recursion bug in `createSelfAwareFetch`, found by the Director's review.** The self
+  target was identified by `Number(parsed.port) === SERVICE_PORTS.task_service`. `URL.port` is
+  EMPTY for a defaulted port, so `TASK_SERVICE_BASE_URL=http://task-service` yielded NaN, the
+  self-check missed, and `/health` would have fetched its own `/health` until the socket pool
+  or the stack gave out. Now matched two ways — ORIGIN equality against the configured base
+  URL (`URL.origin` normalises a defaulted port) and effective-port equality resolved from the
+  scheme — with unit tests for the port-less, explicit-port, default-80, https-443 and
+  unparseable cases. The real-process boot check now runs with a deliberately port-less
+  `TASK_SERVICE_BASE_URL`, and `/health` answered 200 in 14 ms with the self component at
+  `latency_ms: 0`, proving the short circuit fired rather than a network hop.
 - **Transient red-team failure observed and now clear, reported rather than swallowed.** While the
   D-0008 change was landing, three repo-wide runs caught
   `tests/redteam/j1-cross-package-contracts.test.ts` failing at file level with
@@ -297,9 +350,13 @@ Stated plainly, because a green suite here proves only what it exercised:
   tests was synthesised by the test.
 - **No model call has ever been priced against a live provider.** Costs come from the local registry
   in `packages/gateway/registry-data.ts`.
-- **The health aggregate's peer results are fake in tests.** `litellm`, `n8n` and `openclaw` do not
-  exist on this machine; the harness injects a peer `fetch` and fixed host metrics for determinism.
-  What is verified is this service's aggregation and that `/health` keeps answering while stopped.
+- **The health aggregate's peer results are still not real.** litellm, n8n and openclaw do
+  not exist on this machine. The suite injects a peer transport so the assertion is about
+  aggregation and configuration handling, and the boot check points the three peers at
+  `.invalid` hostnames, which fail DNS and correctly report critical. What is now verified is
+  that each component is probed at ITS OWN configured base URL, that a missing endpoint
+  reports critical naming the variable instead of vanishing, and that the self target never
+  touches the network. What is NOT verified is a successful probe against a real peer.
 - **No reverse proxy, no Traefik, no Cloudflare, no tailnet.** Rate limiting per chat id
   (`infra/dns-edge.md` calls it non-optional) is **not implemented here** — nothing in this service
   limits requests per operator.

@@ -18,6 +18,7 @@ import { Readable } from 'node:stream';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import type { HeaderBag } from '../../packages/telegram/auth.ts';
 import {
   MAX_WEBHOOK_SECRET_LENGTH,
   MIN_WEBHOOK_SECRET_LENGTH,
@@ -299,6 +300,60 @@ test('J4: an empty secret header value is rejected', () => {
   assert.equal(result.ok, false);
 });
 
+test('J4: a header KEY PRESENT with an undefined value is rejected, like an absent key', () => {
+  // Three distinct states, not two. `readHeader` handles them on different branches:
+  // an absent key never enters the lookup loop, whereas a present-but-undefined key
+  // does and must hit the explicit `value === undefined` guard. Node's real
+  // IncomingHttpHeaders permits undefined values, so this is a reachable state and not
+  // a synthetic one. Both must fail closed.
+  const absent: HeaderBag = {};
+  const presentButUndefined: HeaderBag = { [TELEGRAM_SECRET_HEADER]: undefined };
+
+  for (const [label, bag] of [
+    ['absent key', absent],
+    ['key present, value undefined', presentButUndefined],
+  ] as const) {
+    const result = validateSecretHeader(bag, GOOD_SECRET);
+    assert.equal(result.ok, false, `${label} was accepted`);
+    assert.equal(
+      result.ok === false && result.reason,
+      'missing_header',
+      `${label} produced the wrong reason`,
+    );
+  }
+});
+
+test('J4: duplicate secret headers cannot smuggle a valid value past the check', () => {
+  // `readHeader` takes value[0] when a header arrives more than once. An attacker who
+  // can inject a second header must not be able to get the good value accepted from a
+  // later position, nor to have a good first value excuse a bad second one.
+  const cases: readonly { readonly label: string; readonly value: readonly string[] }[] =
+    Object.freeze([
+      { label: 'bad first, good second', value: ['wrong-but-long-enough', GOOD_SECRET] },
+      { label: 'empty first, good second', value: ['', GOOD_SECRET] },
+      { label: 'two wrong values', value: ['wrong-one-long-enough', 'wrong-two-long-enough'] },
+      { label: 'empty array', value: [] },
+    ]);
+
+  for (const testCase of cases) {
+    const bag: HeaderBag = { [TELEGRAM_SECRET_HEADER]: testCase.value };
+    const result = validateSecretHeader(bag, GOOD_SECRET);
+    assert.equal(
+      result.ok,
+      false,
+      `SMUGGLING SUCCEEDED via duplicate headers (${testCase.label})`,
+    );
+  }
+
+  // Control: a single correct value still works, so the above is not vacuous.
+  assert.equal(validateSecretHeader({ [TELEGRAM_SECRET_HEADER]: GOOD_SECRET }, GOOD_SECRET).ok, true);
+  // And a correct value in FIRST position of an array is the one honoured.
+  assert.equal(
+    validateSecretHeader({ [TELEGRAM_SECRET_HEADER]: [GOOD_SECRET] }, GOOD_SECRET).ok,
+    true,
+  );
+});
+
 test('J4: an unconfigured or blank server secret fails CLOSED, never open', () => {
   for (const secret of [undefined, '']) {
     const withHeader = validateSecretHeader(headers('anything-at-all'), secret);
@@ -539,14 +594,37 @@ test('J4: a non-POST method is refused before authentication work happens', asyn
 test('J4: no response body ever contains the webhook secret', async () => {
   const h = createHarness();
   const handler = createWebhookHandler(h.deps);
-  const attempts = [
-    { headers: {}, body: '{}' },
-    { headers: { [TELEGRAM_SECRET_HEADER]: 'wrong-but-long-enough' }, body: '{}' },
-    { headers: { [TELEGRAM_SECRET_HEADER]: TEST_SECRET }, body: 'not json' },
+  // `headers` is typed Record<string, string> so "header absent" is modelled by OMITTING
+  // the key, not by setting it to undefined. Those are different scenarios — see the
+  // dedicated test below — and an inferred union would have claimed the value may be
+  // undefined, which is not what this fixture means.
+  interface WebhookAttempt {
+    readonly label: string;
+    readonly headers: Record<string, string>;
+    readonly body: string;
+  }
+
+  const attempts: readonly WebhookAttempt[] = [
+    { label: 'no secret header at all', headers: {}, body: '{}' },
+    {
+      label: 'wrong secret',
+      headers: { [TELEGRAM_SECRET_HEADER]: 'wrong-but-long-enough' },
+      body: '{}',
+    },
+    {
+      label: 'correct secret, malformed body',
+      headers: { [TELEGRAM_SECRET_HEADER]: TEST_SECRET },
+      body: 'not json',
+    },
   ];
+
   for (const attempt of attempts) {
     const res = await drive(handler, fakeReq(attempt), fakeRes());
-    assert.equal(res.body.includes(TEST_SECRET), false, `response leaked the secret: ${res.body}`);
+    assert.equal(
+      res.body.includes(TEST_SECRET),
+      false,
+      `${attempt.label}: response leaked the secret: ${res.body}`,
+    );
   }
   // Nor may the log carry it.
   for (const entry of h.logs()) {

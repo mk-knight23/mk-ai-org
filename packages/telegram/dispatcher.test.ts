@@ -87,13 +87,8 @@ test('report commands reach the task service with the right kind', async () => {
   );
 });
 
-test('control commands reach the task service with ids and reasons', async () => {
+test('non-decision control commands reach the task service with ids and reasons', async () => {
   const harness = createHarness();
-  await handleUpdate(messageUpdate({ updateId: 70, text: '/approve task-0001' }), harness.deps);
-  await handleUpdate(
-    messageUpdate({ updateId: 71, text: '/reject task-0002 wrong tone' }),
-    harness.deps,
-  );
   await handleUpdate(messageUpdate({ updateId: 72, text: '/cancel task-0003' }), harness.deps);
   await handleUpdate(messageUpdate({ updateId: 73, text: '/emergency-stop' }), harness.deps);
   await handleUpdate(messageUpdate({ updateId: 74, text: '/resume' }), harness.deps);
@@ -101,13 +96,30 @@ test('control commands reach the task service with ids and reasons', async () =>
   assert.deepEqual(
     harness.tasks.controls().map((control) => [control.kind, control.taskId, control.reason]),
     [
-      ['approve', 'task-0001', undefined],
-      ['reject', 'task-0002', 'wrong tone'],
       ['cancel', 'task-0003', undefined],
       ['emergency-stop', undefined, undefined],
       ['resume', undefined, undefined],
     ],
   );
+});
+
+test('a typed /approve or /reject with no token is refused, never applied', async () => {
+  const harness = createHarness();
+  const approve = await handleUpdate(
+    messageUpdate({ updateId: 70, text: '/approve task-0001' }),
+    harness.deps,
+  );
+  const reject = await handleUpdate(
+    messageUpdate({ updateId: 71, text: '/reject task-0002 wrong tone' }),
+    harness.deps,
+  );
+
+  assert.deepEqual(approve, { kind: 'refused', reason: 'token_mismatch' });
+  assert.deepEqual(reject, { kind: 'refused', reason: 'token_mismatch' });
+  assert.deepEqual(harness.tasks.controls(), [], 'a token-less decision reached the task service');
+  for (const text of harness.transport.texts()) {
+    assert.match(text, /button/, 'the refusal does not point the operator at the card button');
+  }
 });
 
 test('/task <id> is a report, not a control action', async () => {

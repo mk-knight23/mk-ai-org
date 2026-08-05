@@ -47,6 +47,25 @@ jobs:
           fi
           echo "no node_modules, no lockfile"
 
+      # Node runs .ts by STRIPPING types, which does not check them. Without this step every
+      # type in the repo is documentation rather than enforcement — when it was first run it
+      # found 8 real errors that 900+ passing tests could not see, including a required
+      # property missing at a call site in another package.
+      #
+      # TypeScript is installed OUTSIDE the workspace on purpose, so the zero-dependency
+      # guard above stays true. tsconfig.json also sets erasableSyntaxOnly, which makes the
+      # no-enum / no-namespace / no-parameter-properties rule machine-enforced rather than
+      # something each team has to remember.
+      - name: Type check (no emit)
+        run: |
+          mkdir -p "$RUNNER_TEMP/tc"
+          cd "$RUNNER_TEMP/tc"
+          npm init -y >/dev/null
+          npm install --silent --no-audit --no-fund typescript@5 @types/node@24
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/tc/node_modules/.bin/tsc" --noEmit \
+            --typeRoots "$RUNNER_TEMP/tc/node_modules/@types"
+
       # P0 policy first: a prohibited provider anywhere is a hard failure, and finding out
       # before spending 15 minutes on tests is cheaper.
       - name: P0 — no prohibited (non-Chinese) model provider

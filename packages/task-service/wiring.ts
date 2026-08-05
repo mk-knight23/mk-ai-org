@@ -26,7 +26,13 @@ import { ApprovalService } from '../core/approval-service.ts';
 import { DeadLetterQueue } from '../core/dead-letter.ts';
 import { IntegrationService } from '../core/integration-service.ts';
 import { engageEmergencyStop, initEmergencyStop, isStopped, realTimer } from '../reliability/index.ts';
-import type { Clock as MsClock, FetchLike, HostMetrics, TimerFactory } from '../reliability/index.ts';
+import type {
+  Clock as MsClock,
+  FetchLike,
+  HealthEndpoints,
+  HostMetrics,
+  TimerFactory,
+} from '../reliability/index.ts';
 import type { TaskServiceConfig } from './config.ts';
 import { createHostMetricsReader, createSelfAwareFetch } from './probes.ts';
 
@@ -54,6 +60,7 @@ export interface WiringOverrides {
   readonly timer?: TimerFactory;
   readonly fetch?: FetchLike;
   readonly hostMetrics?: () => Promise<HostMetrics>;
+  readonly endpoints?: HealthEndpoints;
   readonly log?: Logger;
 }
 
@@ -66,6 +73,8 @@ export interface Services {
   readonly timer: TimerFactory;
   readonly fetch: FetchLike;
   readonly hostMetrics: () => Promise<HostMetrics>;
+  /** Per-component health probe base URLs (B-18). Defaults to the resolved config. */
+  readonly endpoints: HealthEndpoints;
   readonly log: Logger;
   readonly tasks: TaskService;
   readonly approvals: ApprovalService;
@@ -146,6 +155,7 @@ export function buildServices(
   }
 
   const baseFetch = overrides.fetch ?? globalFetchLike;
+  const endpoints = overrides.endpoints ?? config.healthEndpoints;
 
   return Object.freeze({
     config,
@@ -154,8 +164,13 @@ export function buildServices(
     ids,
     msClock,
     timer,
-    fetch: createSelfAwareFetch({ port: config.port, fetch: baseFetch }),
+    fetch: createSelfAwareFetch({
+      port: config.port,
+      fetch: baseFetch,
+      selfBaseUrl: endpoints['task-service'],
+    }),
     hostMetrics: overrides.hostMetrics ?? createHostMetricsReader(client, config.stateLocation),
+    endpoints,
     log,
     tasks,
     approvals,

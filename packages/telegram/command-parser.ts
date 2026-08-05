@@ -6,6 +6,7 @@
  * discriminated union; the caller decides what to do with it.
  */
 
+import { isWellFormedApprovalToken } from '../core/approval-service.ts';
 import { containsPathTraversal, stripControlCharacters } from './formatter.ts';
 
 export const SIMPLE_COMMANDS = [
@@ -83,6 +84,13 @@ export type ParsedCommand =
       readonly kind: 'id';
       readonly command: IdCommand;
       readonly taskId: string;
+      /**
+       * The one-time approval token, for `/approve <task-id> <token>` only.
+       * Always null for `/task` and `/cancel`, which are not approval decisions.
+       * Null also means "the operator typed no usable token" — the dispatcher
+       * refuses that; the parser never guesses one.
+       */
+      readonly token: string | null;
       readonly text: string;
     }
   | {
@@ -90,6 +98,8 @@ export type ParsedCommand =
       readonly kind: 'reject';
       readonly command: 'reject';
       readonly taskId: string;
+      /** As above, for `/reject <task-id> <token> <reason>`. */
+      readonly token: string | null;
       readonly reason: string;
       readonly text: string;
     };
@@ -130,6 +140,35 @@ function fail(
 export function isValidTaskId(candidate: string): boolean {
   if (!TASK_ID_PATTERN.test(candidate)) return false;
   return !containsPathTraversal(candidate);
+}
+
+export const APPROVE_USAGE = '/approve <task-id> <token>';
+export const REJECT_USAGE = '/reject <task-id> <token> <reason>';
+
+/** Usage line per id-taking command, so the parser and `/help` cannot disagree. */
+const ID_USAGE: Readonly<Record<string, string>> = Object.freeze({
+  task: '/task <task-id>',
+  approve: APPROVE_USAGE,
+  cancel: '/cancel <task-id>',
+});
+
+/**
+ * Reads the argument at `index` as a one-time approval token, using CORE's
+ * definition of the shape rather than a pattern of our own — D-0008 changed that
+ * shape once already, and a local copy is what silently goes stale.
+ *
+ * Shape-based rather than position-based on purpose: it keeps
+ * `/reject <task-id> <reason>` parsing as a reason (the dispatcher then refuses
+ * it for having no token) instead of swallowing the first word of the reason and
+ * calling it a malformed token.
+ *
+ * Never guesses: anything that is not exactly a token is `null`, and null is
+ * refused downstream. The parser applies no decision either way.
+ */
+function approvalTokenAt(parts: readonly string[], index: number): string | null {
+  const candidate = parts[index];
+  if (candidate === undefined) return null;
+  return isWellFormedApprovalToken(candidate) ? candidate : null;
 }
 
 interface HeadParse {
@@ -217,9 +256,15 @@ export function parseCommand(input: unknown, options: ParseOptions = {}): ParseR
 
   if ((ID_COMMANDS as readonly string[]).includes(name)) {
     if (rest.length === 0) {
-      return fail('missing_argument', `Usage: /${name} <task-id>`, name, 'task-id');
+      return fail(
+        'missing_argument',
+        `Usage: ${ID_USAGE[name] ?? `/${name} <task-id>`}`,
+        name,
+        'task-id',
+      );
     }
-    const taskId = rest.split(' ')[0] ?? '';
+    const parts = rest.split(' ');
+    const taskId = parts[0] ?? '';
     if (!isValidTaskId(taskId)) {
       return fail('malformed_id', 'Task id is not a valid identifier.', name, 'task-id');
     }
@@ -228,22 +273,27 @@ export function parseCommand(input: unknown, options: ParseOptions = {}): ParseR
       kind: 'id',
       command: name as IdCommand,
       taskId,
+      token: name === 'approve' ? approvalTokenAt(parts, 1) : null,
       text: cleaned,
     });
   }
 
   if (name === REJECT_COMMAND) {
     if (rest.length === 0) {
-      return fail('missing_argument', 'Usage: /reject <task-id> <reason>', name, 'task-id');
+      return fail('missing_argument', `Usage: ${REJECT_USAGE}`, name, 'task-id');
     }
     const parts = rest.split(' ');
     const taskId = parts[0] ?? '';
     if (!isValidTaskId(taskId)) {
       return fail('malformed_id', 'Task id is not a valid identifier.', name, 'task-id');
     }
-    const reason = parts.slice(1).join(' ').trim();
+    const token = approvalTokenAt(parts, 1);
+    const reason = parts
+      .slice(token === null ? 1 : 2)
+      .join(' ')
+      .trim();
     if (reason.length === 0) {
-      return fail('missing_argument', 'Usage: /reject <task-id> <reason>', name, 'reason');
+      return fail('missing_argument', `Usage: ${REJECT_USAGE}`, name, 'reason');
     }
     if (reason.length > MAX_REASON_CHARS) {
       return fail(
@@ -258,6 +308,7 @@ export function parseCommand(input: unknown, options: ParseOptions = {}): ParseR
       kind: 'reject',
       command: 'reject',
       taskId,
+      token,
       reason,
       text: cleaned,
     });
@@ -286,8 +337,18 @@ export const COMMAND_SPECS: readonly CommandSpec[] = Object.freeze([
   { name: 'code', usage: '/code <goal>', summary: 'Queue an engineering task.', kind: 'goal' },
   { name: 'email', usage: '/email <goal>', summary: 'Draft email work (approval gated).', kind: 'goal' },
   { name: 'automate', usage: '/automate <goal>', summary: 'Build automation (approval gated).', kind: 'goal' },
-  { name: 'approve', usage: '/approve <task-id>', summary: 'Approve a pending action.', kind: 'id' },
-  { name: 'reject', usage: '/reject <task-id> <reason>', summary: 'Reject with a reason.', kind: 'reject' },
+  {
+    name: 'approve',
+    usage: APPROVE_USAGE,
+    summary: 'Approve a pending action. Prefer the button on the approval card.',
+    kind: 'id',
+  },
+  {
+    name: 'reject',
+    usage: REJECT_USAGE,
+    summary: 'Reject with a reason. Prefer the button on the approval card.',
+    kind: 'reject',
+  },
   { name: 'cancel', usage: '/cancel <task-id>', summary: 'Cancel a task.', kind: 'id' },
   { name: 'cost', usage: '/cost', summary: 'Spend against budget.', kind: 'simple' },
   { name: 'health', usage: '/health', summary: 'Component health checks.', kind: 'simple' },

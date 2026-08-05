@@ -108,9 +108,9 @@
         "kind": "test-suite",
         "target": "packages/telegram/**/*.test.ts",
         "status": "pass",
-        "detail": "238 passed, 0 failed",
+        "detail": "256 passed, 0 failed",
         "tests": {
-          "pass": 238,
+          "pass": 256,
           "fail": 0
         }
       },
@@ -119,9 +119,9 @@
         "kind": "test-suite",
         "target": "packages/reliability/**/*.test.ts",
         "status": "pass",
-        "detail": "123 passed, 0 failed",
+        "detail": "134 passed, 0 failed",
         "tests": {
-          "pass": 123,
+          "pass": 134,
           "fail": 0
         }
       },
@@ -130,9 +130,9 @@
         "kind": "test-suite",
         "target": "packages/task-service/**/*.test.ts",
         "status": "pass",
-        "detail": "60 passed, 0 failed",
+        "detail": "71 passed, 0 failed",
         "tests": {
-          "pass": 60,
+          "pass": 71,
           "fail": 0
         }
       },
@@ -161,9 +161,9 @@
         "kind": "test-suite",
         "target": "tests/redteam/**/*.test.ts",
         "status": "pass",
-        "detail": "221 passed, 0 failed",
+        "detail": "229 passed, 0 failed",
         "tests": {
-          "pass": 221,
+          "pass": 229,
           "fail": 0
         }
       },
@@ -195,7 +195,7 @@
         "kind": "script",
         "target": "scripts/scan-prohibited-providers.ts",
         "status": "pass",
-        "detail": "exit=0 scanned 186 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found"
+        "detail": "exit=0 scanned 197 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found"
       },
       {
         "id": "secrets-scan",
@@ -262,7 +262,7 @@
     ]
   },
   "totals": {
-    "pass": 910,
+    "pass": 958,
     "fail": 0
   }
 }

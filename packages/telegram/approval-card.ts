@@ -1,5 +1,7 @@
 /**
- * Telegram approval card rendering and one-time-token callback verification.
+ * Telegram approval card rendering, canonical payload hashing, and the package's
+ * approval entry point (tokens and verification are re-exported from their own
+ * modules below).
  * Owner: Team E (E4). Zero dependencies beyond node:crypto.
  *
  * Binding rule: approving a card approves exactly the payload whose sha256 is
@@ -11,33 +13,39 @@
  * whose NAME looks sensitive are redacted for display and reported in warnings.
  */
 
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { APPROVAL_TTL_SECONDS, TOKEN_BYTES } from '../contracts/approval.ts';
-import type { ApprovalAction, ApprovalFailureReason, ApprovalRecord } from '../contracts/approval.ts';
+import { APPROVAL_TTL_SECONDS } from '../contracts/approval.ts';
+import type { ApprovalAction } from '../contracts/approval.ts';
 import type { RiskLevel } from '../contracts/task.ts';
 import { escapeMarkdownV2, redactSecrets, stripControlCharacters } from './formatter.ts';
-import { isAuthorized } from './auth.ts';
+import type { ApprovalDecision } from './approval-token.ts';
+import { buildCallbackData, sha256Hex } from './approval-token.ts';
 
-export const APPROVAL_DECISIONS = ['approve', 'reject', 'cancel'] as const;
-export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number];
-
-export const CALLBACK_VERSION = '1';
-export const CALLBACK_SEPARATOR = '|';
-/** Telegram limit for callback_data. */
-export const TELEGRAM_CALLBACK_DATA_MAX_BYTES = 64;
-/** base64url length of TOKEN_BYTES random bytes. */
-export const TOKEN_TEXT_LENGTH = Math.ceil((TOKEN_BYTES * 4) / 3);
-
-const DECISION_CODE: Readonly<Record<ApprovalDecision, string>> = Object.freeze({
-  approve: 'a',
-  reject: 'r',
-  cancel: 'c',
-});
-const CODE_DECISION: Readonly<Record<string, ApprovalDecision>> = Object.freeze({
-  a: 'approve',
-  r: 'reject',
-  c: 'cancel',
-});
+/**
+ * Tokens, callback-data encoding and decision verification live in their own
+ * modules — a card is a rendering concern and verification is a security
+ * concern. They are re-exported here because this module has always been the
+ * package's approval entry point and other packages import it by that name.
+ */
+export {
+  APPROVAL_DECISIONS,
+  CALLBACK_SEPARATOR,
+  CALLBACK_VERSION,
+  TELEGRAM_CALLBACK_DATA_MAX_BYTES,
+  TOKEN_TEXT_LENGTH,
+  buildCallbackData,
+  generateApprovalToken,
+  hashToken,
+  parseCallbackData,
+  sha256Hex,
+} from './approval-token.ts';
+export type { ApprovalDecision, CallbackParse } from './approval-token.ts';
+export { verifyCallback, verifyDecisionToken } from './approval-verify.ts';
+export type {
+  ApprovalLookup,
+  CallbackVerification,
+  VerifyCallbackInput,
+  VerifyDecisionInput,
+} from './approval-verify.ts';
 
 export const IST_OFFSET_MINUTES = 330;
 
@@ -89,53 +97,9 @@ function encode(value: unknown, depth: number): string {
   return `{${parts.join(',')}}`;
 }
 
-export function sha256Hex(input: string): string {
-  return createHash('sha256').update(input, 'utf8').digest('hex');
-}
-
 /** Full, untruncated sha256 hex of the canonical payload. */
 export function payloadHash(payload: unknown): string {
   return sha256Hex(canonicalJson(payload));
-}
-
-// ---------------------------------------------------------------------------
-// Tokens and callback data
-// ---------------------------------------------------------------------------
-
-export function generateApprovalToken(): string {
-  return randomBytes(TOKEN_BYTES).toString('base64url');
-}
-
-export function hashToken(token: string): string {
-  return sha256Hex(token);
-}
-
-export function buildCallbackData(decision: ApprovalDecision, token: string): string {
-  const data = [CALLBACK_VERSION, DECISION_CODE[decision], token].join(CALLBACK_SEPARATOR);
-  if (Buffer.byteLength(data, 'utf8') > TELEGRAM_CALLBACK_DATA_MAX_BYTES) {
-    throw new RangeError('callback_data exceeds the Telegram 64-byte limit');
-  }
-  return data;
-}
-
-export type CallbackParse =
-  | { readonly ok: true; readonly decision: ApprovalDecision; readonly token: string }
-  | { readonly ok: false; readonly reason: 'malformed' };
-
-export function parseCallbackData(raw: unknown): CallbackParse {
-  if (typeof raw !== 'string') return { ok: false, reason: 'malformed' };
-  if (Buffer.byteLength(raw, 'utf8') > TELEGRAM_CALLBACK_DATA_MAX_BYTES) {
-    return { ok: false, reason: 'malformed' };
-  }
-  const parts = raw.split(CALLBACK_SEPARATOR);
-  if (parts.length !== 3) return { ok: false, reason: 'malformed' };
-  const [version, code, token] = parts as [string, string, string];
-  if (version !== CALLBACK_VERSION) return { ok: false, reason: 'malformed' };
-  const decision = CODE_DECISION[code];
-  if (decision === undefined) return { ok: false, reason: 'malformed' };
-  if (token.length !== TOKEN_TEXT_LENGTH) return { ok: false, reason: 'malformed' };
-  if (!/^[A-Za-z0-9_-]+$/.test(token)) return { ok: false, reason: 'malformed' };
-  return { ok: true, decision, token };
 }
 
 // ---------------------------------------------------------------------------
@@ -315,78 +279,4 @@ export function renderApprovalCard(input: ApprovalCardInput): RenderedApprovalCa
     payload_hash: hash,
     warnings: Object.freeze(warnings),
   });
-}
-
-// ---------------------------------------------------------------------------
-// Callback verification
-// ---------------------------------------------------------------------------
-
-export interface ApprovalLookup {
-  /** Constant-time-safe lookup by sha256 hex of the presented token. */
-  readonly findByTokenHash: (tokenHash: string) => ApprovalRecord | undefined;
-}
-
-export interface VerifyCallbackInput {
-  readonly callbackData: unknown;
-  readonly actorUserId: string;
-  readonly allowlist: readonly string[];
-  readonly store: ApprovalLookup;
-  readonly now: Date;
-  /**
-   * Hash of the payload as it stands NOW. When supplied it must equal the hash
-   * bound at request time, otherwise the approval is refused.
-   */
-  readonly currentPayloadHash?: string;
-}
-
-export type CallbackVerification =
-  | {
-      readonly ok: true;
-      readonly decision: ApprovalDecision;
-      readonly record: ApprovalRecord;
-    }
-  | { readonly ok: false; readonly reason: ApprovalFailureReason };
-
-/**
- * Verifies an inline-keyboard callback. Rejects tampered, unknown, expired,
- * re-used, payload-mismatched, unauthorized, and self-approval callbacks.
- */
-export function verifyCallback(input: VerifyCallbackInput): CallbackVerification {
-  const parsed = parseCallbackData(input.callbackData);
-  if (!parsed.ok) return { ok: false, reason: 'token_mismatch' };
-
-  if (!isAuthorized(input.actorUserId, input.allowlist)) {
-    return { ok: false, reason: 'unauthorized_user' };
-  }
-
-  const record = input.store.findByTokenHash(hashToken(parsed.token));
-  if (record === undefined) return { ok: false, reason: 'not_found' };
-
-  const expected = Buffer.from(record.token_hash, 'utf8');
-  const presented = Buffer.from(hashToken(parsed.token), 'utf8');
-  if (expected.length !== presented.length || !timingSafeEqual(expected, presented)) {
-    return { ok: false, reason: 'token_mismatch' };
-  }
-
-  if (record.state !== 'pending') {
-    return { ok: false, reason: record.state === 'expired' ? 'expired' : 'already_decided' };
-  }
-
-  const expiresAt = new Date(record.expires_at).getTime();
-  if (!Number.isFinite(expiresAt) || input.now.getTime() > expiresAt) {
-    return { ok: false, reason: 'expired' };
-  }
-
-  if (
-    input.currentPayloadHash !== undefined &&
-    input.currentPayloadHash !== record.payload_hash
-  ) {
-    return { ok: false, reason: 'payload_mismatch' };
-  }
-
-  if (input.actorUserId === record.requested_by) {
-    return { ok: false, reason: 'self_approval' };
-  }
-
-  return { ok: true, decision: parsed.decision, record };
 }

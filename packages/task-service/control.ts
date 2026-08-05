@@ -169,6 +169,15 @@ export function refuseRestart(services: Services, body: unknown): Readonly<Recor
   });
 }
 
+/**
+ * The reliability health aggregate.
+ *
+ * `endpoints` is required since blocker B-18: there is no shared-host fallback, so a
+ * component whose base URL is unset reports critical NAMING the environment variable
+ * instead of silently probing loopback or dropping out of the report. The endpoints are
+ * resolved once in config.ts with every other environment read — this handler touches no
+ * process.env of its own.
+ */
 export async function healthReport(services: Services): Promise<HealthReport> {
   return runHealthChecks({
     clock: services.msClock,
@@ -176,6 +185,7 @@ export async function healthReport(services: Services): Promise<HealthReport> {
     fetch: services.fetch,
     sql: services.client,
     hostMetrics: services.hostMetrics,
+    endpoints: services.endpoints,
     newId: () => services.ids.next(),
   });
 }

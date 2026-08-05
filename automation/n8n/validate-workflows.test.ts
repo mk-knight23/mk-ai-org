@@ -156,7 +156,9 @@ test('invalid JSON is reported, not thrown', () => {
 
 test('structure: a node missing its type is rejected', () => {
   const findings = findingsFor('02-daily-brief.json', (wf) => {
-    delete (nodeNamed(wf, 'Compose Brief') as Record<string, unknown>).type;
+    // Widening assignment, not a cast: Partial makes `type` optional so `delete` is legal.
+    const node: Partial<N8nNode> = nodeNamed(wf, 'Compose Brief');
+    delete node.type;
   });
   expectFinding(findings, 'structure');
 });
