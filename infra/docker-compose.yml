@@ -401,8 +401,17 @@ services:
       LITELLM_BASE_URL: ${LITELLM_BASE_URL:?LITELLM_BASE_URL missing from .env}
       LITELLM_VKEY_TELEGRAM: ${LITELLM_VKEY_TELEGRAM:?LITELLM_VKEY_TELEGRAM missing from .env}
       OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:?OPENCLAW_GATEWAY_TOKEN missing from .env}
+      # Per-component base URLs for the health probes. Hard-coded to compose service names
+      # rather than read from .env, because inside this network they are always these values
+      # and an operator overriding them would only break the probes.
+      #
+      # Closes the wiring half of blocker B-18: health checks previously took ONE host for
+      # every component, so inside compose the litellm, n8n and openclaw probes all resolved
+      # to 127.0.0.1 and reported critical while the services were healthy. An always-red
+      # health check gets ignored, and an ignored health check is worse than none.
       OPENCLAW_BASE_URL: http://openclaw:8787
       N8N_BASE_URL: http://n8n:5678
+      TASK_SERVICE_BASE_URL: http://task-service:8080
       MK_ENV: ${MK_ENV:?MK_ENV missing from .env}
       MK_PREMIUM_MODELS_ENABLED: ${MK_PREMIUM_MODELS_ENABLED:?MK_PREMIUM_MODELS_ENABLED missing from .env}
       MK_EMERGENCY_STOP: ${MK_EMERGENCY_STOP:?MK_EMERGENCY_STOP missing from .env}
