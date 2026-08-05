@@ -92,6 +92,7 @@ const GATES: readonly Gate[] = Object.freeze([
     requires: [
       { id: 'prohibited-scan', kind: 'script', target: 'scripts/scan-prohibited-providers.ts', why: 'P0: no western provider anywhere in the repo' },
       { id: 'secrets-scan', kind: 'script', target: 'scripts/scan-secrets.ts', why: 'no committed secret' },
+      { id: 'vacuous-assert-scan', kind: 'script', target: 'scripts/scan-vacuous-asserts.ts', why: 'no assertion that cannot fail — the type checker is blind to this class' },
       { id: 'scanner-tests', kind: 'test-suite', target: 'tests/scripts/**/*.test.ts', why: 'the scanners themselves are proven able to fail' },
       { id: 'restart-recovery-live', kind: 'operator-evidence', target: 'restart-recovery-live', why: 'a real worker crash recovered without duplicating an external action' },
       { id: 'restore-tested-live', kind: 'operator-evidence', target: 'restore-tested-live', why: 'a real encrypted backup restored into an isolated target and passed health' },

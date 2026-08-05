@@ -37,14 +37,14 @@ $ cd "/Users/mkazi/AI Automation July/mk-ai-org" && node --test "tests/redteam/*
 ✔ J5: a zero-token estimate is $0, not a refusal — the guard is not over-eager (0.111542ms)
 ✔ J5: judgeBudget checks blocking conditions before warning conditions (0.117625ms)
 ✔ J5: the frozen budget envelope matches the stated Phase 1 policy (0.074ms)
-ℹ tests 229
+ℹ tests 231
 ℹ suites 0
-ℹ pass 229
+ℹ pass 231
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 852.079541
+ℹ duration_ms 455.011583
 ```
 
 ```
@@ -62,7 +62,7 @@ Per-file breakdown, each re-run individually:
 ```
 tests/redteam/j1-cross-package-contracts.test.ts ℹ tests 34 ℹ pass 34 ℹ fail 0
 tests/redteam/j2-n8n-validator.test.ts           ℹ tests 24 ℹ pass 24 ℹ fail 0
-tests/redteam/j3-failure-injection.test.ts       ℹ tests 32 ℹ pass 32 ℹ fail 0
+tests/redteam/j3-failure-injection.test.ts       ℹ tests 34 ℹ pass 34 ℹ fail 0
 tests/redteam/j4-approval-attacks.test.ts        ℹ tests 34 ℹ pass 34 ℹ fail 0
 tests/redteam/j4-findings.test.ts                ℹ tests  8 ℹ pass  8 ℹ fail 0
 tests/redteam/j4-injection.test.ts               ℹ tests 27 ℹ pass 27 ℹ fail 0
@@ -74,14 +74,13 @@ Whole-repository suite, re-run by Team J for the J6 audit:
 
 ```
 $ node --test "packages/**/*.test.ts" "automation/**/*.test.ts" "tests/**/*.test.ts"
-ℹ tests 958
+ℹ tests 1019
 ℹ suites 0
-ℹ pass 958
+ℹ pass 1019
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 4532.426375
 ```
 
 ### Decision D-0008 — approval token encoding, and Team J's response
@@ -142,6 +141,43 @@ and Telegram:
   The seam is now verified in **both** directions.
 - `J2 SEAM: entropy was preserved, not traded away, when the encoding changed` — 50 minted tokens
   must each decode to `TOKEN_BYTES`, so a future "just make it shorter" cannot land silently.
+
+### Blocker B-10 — the async port, and Team J's response
+
+`SqlClient` was frozen synchronous, which no PostgreSQL driver can implement. Core, reliability and
+task-service now run on `AsyncSqlClient`. Team J's suite calls those services directly, so 42 tests
+failed with the classic `actual: [Promise]` symptom and ~250 type errors appeared across four files.
+
+The Program Director forbade the porting agent from touching `tests/redteam/`, so the audit suite
+stayed independent of the change it audits. Team J did the port itself. **No test was deleted,
+skipped, or softened**, and the assertion count did not drop — `j4-approval-attacks.test.ts` holds
+at exactly **79** assertions before and after, verified by count.
+
+Three traps were flagged, and all three were live in this suite:
+
+| Trap | What Team J found |
+|---|---|
+| `await` inserted into the comment ABOVE a call, leaving the call unawaited | Team J refused to hand-roll a naive transformer. The one automated pass it did run skips any line beginning `//`, `*` or `/*`, and a post-transform check greps for `await` on comment lines. Result: **NONE**. |
+| A floating promise silently drops the operation rather than failing | Real instance found, and **the type checker could not see it**: `assert.throws(() => { f.h.client.run(...) })` in the DB-level self-approval test. A discarded promise is legal TypeScript, so `tsc` stayed silent. Converted to `await assert.rejects(f.h.client.run(...))`. Team J then swept all eight files for statement-position calls to now-async functions: 11 candidates, all verified by hand as multi-line arguments to `await assert.rejects` / `await Promise.all`, plus one genuinely synchronous Telegram fake. |
+| `transaction()` is now async, mutex- and AsyncLocalStorage-guarded | The two flagged tests were kept strict and **two new controls added** (below). |
+
+The subtler version of trap #2, which is what makes it dangerous:
+`assert.doesNotThrow(() => asyncCall())` passes **vacuously** — the rejection lands after the
+assertion has already returned, so the test verifies nothing while staying green. Every such site
+became `await assert.doesNotReject(...)`. In the cost-ledger test Team J went further and now asserts
+the ledger row count afterwards, because *absence of a rejection is not evidence that a write landed*.
+
+**Two new transaction controls** (+2 tests, hence 231), Team J's independent version of the control
+that produced `+ [] - ['outside']`:
+
+- `J3: a rollback cannot destroy a write committed OUTSIDE the transaction` — commits a row, then
+  forces an unrelated transaction to roll back, and asserts the outside row survives.
+- `J3: concurrent transactions are serialised and neither loses its write` — races a committing
+  transaction against a rolling-back one via `Promise.allSettled` and asserts the committed row
+  survives and the doomed one does not.
+
+The rolled-back-dead-letter test was also strengthened: it now asserts the row **existed inside the
+transaction** before the throw, so it tests rollback rather than a write that never happened.
 
 ### Type checking — a verification that had never run
 
@@ -372,13 +408,13 @@ counts to what was claimed.
 | E-09 `scripts/scan-secrets.ts` | exit **0**, `secrets-scan: CLEAN` |
 | E-10 scanner self-tests | `tests 8 / pass 8 / fail 0` — the scanners provably can fail |
 | E-12 shell syntax | 6/6 scripts pass `bash -n` |
-| Whole repo | `tests 958 / pass 958 / fail 0` |
+| Whole repo | `tests 1019 / pass 1019 / fail 0` |
 | Type check (scratch toolchain, not a repo dependency) | `tsc --noEmit` exits **0** — whole repo clean; checker validated against a planted error first |
 
 ### Stale artifact
 
 `coordination/evidence/gate-report.{txt,json}` reports `redteam-tests 195 passed` and
-`Automated tests executed by this run: 815 passed`. Current reality is **229** and **958**.
+`Automated tests executed by this run: 815 passed`. Current reality is **231** and **1019**.
 The report is stale, not wrong-in-kind — it was generated at 22:54 before Team J's last two files
 landed. **Team J did not regenerate it**, because `coordination/evidence/` is outside Team J's
 ownership. Owner action: re-run `node scripts/run-gates.ts`.
@@ -441,7 +477,17 @@ described as working end-to-end, `staging_verified` or `production_verified` whi
    secret-request detection needs re-attacking at the worker boundary, not just the router.
 5. **The approval-gate corpus gap (O-1)** means replay/approval ordering for side-effecting
    workflows rests on a single workflow. Any new side-effecting workflow must be re-audited.
-6. **A wrong-but-well-formed health endpoint yields a green probe against the wrong service.**
+6. **B-10 is NARROWED, not closed — the Telegram approval callback path still cannot reach
+   Postgres.** Core, reliability and task-service are now async and Postgres-capable, but
+   `ApprovalLookup.findByTokenHash` (`packages/telegram/approval-verify.ts:29`) is declared
+   synchronous — `(tokenHash: string) => ApprovalRecord | undefined` — and its only implementation,
+   `createApprovalLookup` in `packages/task-service/telegram-adapter.ts:107`, therefore takes the
+   **sync** `SqlClient`. Verified by Team J directly against both files. The practical consequence:
+   on Postgres, approving via an inline-keyboard button has no working lookup, so the approval flow
+   that Team J spent 34 tests hardening is the one part of the system that would not run. Closing it
+   needs the `ApprovalLookup` interface itself to go async, which is a Telegram-package contract
+   change, not a task-service one.
+7. **A wrong-but-well-formed health endpoint yields a green probe against the wrong service.**
    `resolveEndpoint` validates syntax, scheme and absence of credentials, but nothing can confirm
    that `LITELLM_BASE_URL` actually points at LiteLLM rather than at some other host that happens
    to answer 200 on the probe path. No offline test can catch this — it needs a real deployment
@@ -449,7 +495,7 @@ described as working end-to-end, `staging_verified` or `production_verified` whi
    checked by the probe). Recorded at Team I's request. Related: a misconfiguration and a genuine
    outage both surface as `critical` and are separable only by the detail string, which the new
    test above pins but which any alert rule must be written to respect.
-7. Team J did not attack the OpenClaw adapter, the Postgres adapter, the eval harness, or the
+8. Team J did not attack the OpenClaw adapter, the Postgres adapter, the eval harness, or the
    backup/restore scripts beyond their syntax — those remain unattacked surface.
 
 ### Note on a recurring program-level failure mode
@@ -479,7 +525,7 @@ migration, configuration or other team's artifact was touched, so there is nothi
 ## 8. Next action
 
 Owner: re-run `node scripts/run-gates.ts` so `coordination/evidence/gate-report.{txt,json}` reflects
-229 red-team tests and 958 total, then ask Team C to refresh the stale verbatim block in
+231 red-team tests and 1019 total, then ask Team C to refresh the stale verbatim block in
 `coordination/status/team-c.md` (114 → 122).
 
 Team J's own process lesson, worth propagating: **validate a verification step against a positive

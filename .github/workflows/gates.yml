@@ -74,6 +74,15 @@ jobs:
       - name: No committed secrets
         run: node scripts/scan-secrets.ts
 
+      # Catches assertions that cannot fail because they wrap an async call in a sync
+      # callback. The type checker is structurally blind to this — verified against this
+      # repo's own strict config — because `() => { f(); }` is a legal void-returning
+      # function and TypeScript has no no-floating-promises rule. The red team found a real
+      # instance during the async port: the DB-level self-approval test was passing
+      # unconditionally and verifying nothing.
+      - name: No vacuous assertions
+        run: node scripts/scan-vacuous-asserts.ts
+
       - name: Shell script syntax
         run: |
           for f in infra/*.sh infra/openclaw/*.sh; do

@@ -52,7 +52,7 @@ import {
   resumeFromEmergencyStop,
 } from '../../packages/reliability/emergency-stop.ts';
 import { createEvent } from '../../packages/reliability/event.ts';
-import { createSqliteClient } from '../../packages/reliability/sqlite-client.ts';
+import { createAsyncSqliteClient } from '../../packages/reliability/async-sqlite-client.ts';
 import {
   immediateTimer,
   manualClock,
@@ -61,7 +61,7 @@ import {
 } from '../../packages/reliability/fakes.ts';
 import { hang } from '../../packages/reliability/timing.ts';
 
-import { SqliteClient } from '../../packages/core/sql/sqlite-client.ts';
+import { AsyncSqliteClient } from '../../packages/core/sql/async-sqlite-client.ts';
 import { migrate } from '../../packages/core/migrate.ts';
 import { fixedClock, uuidSource } from '../../packages/core/clock.ts';
 import { TaskService } from '../../packages/core/task-service.ts';
@@ -576,22 +576,22 @@ test('J3: the idempotency key carried downstream is stable across deliveries', a
   assert.equal(submission.source, 'telegram');
 });
 
-test('J3: replaying the same idempotency key into the task service creates one row and one event', () => {
-  const client = new SqliteClient({ location: ':memory:' });
+test('J3: replaying the same idempotency key into the task service creates one row and one event', async () => {
+  const client = new AsyncSqliteClient({ location: ':memory:' });
   try {
-    migrate(client, { dialect: 'sqlite' });
+    await migrate(client, { dialect: 'sqlite' });
     const tasks = new TaskService({ client, clock: fixedClock(TEST_EPOCH), ids: uuidSource });
     const input = taskInput({ idempotency_key: 'telegram:update:777' }) as never;
 
-    const first = tasks.createTask(input);
+    const first = await tasks.createTask(input);
     const ids = new Set<string>([first.id]);
-    for (let i = 0; i < 5; i += 1) ids.add(tasks.createTask(input).id);
+    for (let i = 0; i < 5; i += 1) ids.add((await tasks.createTask(input)).id);
 
     assert.equal(ids.size, 1, 'a replayed idempotency key produced more than one task id');
-    assert.equal(countRows(client, 'tasks'), 1);
-    assert.equal(countRows(client, 'task_events'), 1, 'a replay appended a duplicate event');
+    assert.equal(await countRows(client, 'tasks'), 1);
+    assert.equal(await countRows(client, 'task_events'), 1, 'a replay appended a duplicate event');
   } finally {
-    client.close();
+    await client.close();
   }
 });
 
@@ -599,21 +599,24 @@ test('J3: replaying the same idempotency key into the task service creates one r
 // A mid-transaction failure must leave no partial rows.
 // ---------------------------------------------------------------------------
 
-test('J3: a failure inside a transaction leaves no partial rows', () => {
-  const client = new SqliteClient({ location: ':memory:' });
+test('J3: a failure inside a transaction leaves no partial rows', async () => {
+  const client = new AsyncSqliteClient({ location: ':memory:' });
   try {
-    migrate(client, { dialect: 'sqlite' });
+    await migrate(client, { dialect: 'sqlite' });
     const tasks = new TaskService({ client, clock: fixedClock(TEST_EPOCH), ids: uuidSource });
-    const task = tasks.createTask(taskInput() as never);
+    const task = await tasks.createTask(taskInput() as never);
 
-    const tasksBefore = countRows(client, 'tasks');
-    const eventsBefore = countRows(client, 'task_events');
-    const auditBefore = countRows(client, 'audit_log');
+    const tasksBefore = await countRows(client, 'tasks');
+    const eventsBefore = await countRows(client, 'task_events');
+    const auditBefore = await countRows(client, 'audit_log');
 
-    assert.throws(() => {
-      client.transaction(() => {
-        client.run('UPDATE tasks SET state = ? WHERE id = ?', ['validated', task.id]);
-        client.run(
+    // transaction() now takes an ASYNC callback and is guarded by a FIFO mutex plus an
+    // AsyncLocalStorage frame. assert.rejects, not assert.throws: a synchronous throws()
+    // would never observe the rejection and this test would pass without rolling back.
+    await assert.rejects(
+      client.transaction(async () => {
+        await client.run('UPDATE tasks SET state = ? WHERE id = ?', ['validated', task.id]);
+        await client.run(
           `INSERT INTO task_events (id, type, idempotency_key, task_id, actor, occurred_at, payload)
            VALUES (?,?,?,?,?,?,?)`,
           [
@@ -627,60 +630,136 @@ test('J3: a failure inside a transaction leaves no partial rows', () => {
           ],
         );
         throw new Error('injected mid-transaction failure');
-      });
-    }, /injected mid-transaction failure/);
+      }),
+      /injected mid-transaction failure/,
+    );
 
-    assert.equal(countRows(client, 'tasks'), tasksBefore);
-    assert.equal(countRows(client, 'task_events'), eventsBefore, 'a partial event row survived rollback');
-    assert.equal(countRows(client, 'audit_log'), auditBefore);
-    assert.equal(tasks.getTask(task.id)?.state, 'received', 'a rolled-back state change persisted');
+    assert.equal(await countRows(client, 'tasks'), tasksBefore);
+    assert.equal(
+      await countRows(client, 'task_events'),
+      eventsBefore,
+      'a partial event row survived rollback',
+    );
+    assert.equal(await countRows(client, 'audit_log'), auditBefore);
+    assert.equal(
+      (await tasks.getTask(task.id))?.state,
+      'received',
+      'a rolled-back state change persisted',
+    );
   } finally {
-    client.close();
+    await client.close();
   }
 });
 
-test('J3: an illegal transition leaves state, events and audit completely untouched', () => {
-  const client = new SqliteClient({ location: ':memory:' });
+test('J3: a rollback cannot destroy a write committed OUTSIDE the transaction', async () => {
+  // The failure mode the FIFO mutex plus AsyncLocalStorage frame exist to prevent: without
+  // both, an unrelated rollback tears down a committed outside write and BOTH rows vanish.
+  // Team I proved it with a control that produced `+ [] - ['outside']`. This is Team J's
+  // independent version of that control, kept strict.
+  const client = new AsyncSqliteClient({ location: ':memory:' });
   try {
-    migrate(client, { dialect: 'sqlite' });
+    await client.exec('CREATE TABLE j3_rows (name TEXT PRIMARY KEY)');
+    await client.run('INSERT INTO j3_rows (name) VALUES (?)', ['outside']);
+
+    await assert.rejects(
+      client.transaction(async () => {
+        await client.run('INSERT INTO j3_rows (name) VALUES (?)', ['inside']);
+        throw new Error('rollback this transaction only');
+      }),
+      /rollback this transaction only/,
+    );
+
+    const rows = await client.all<{ name: string }>('SELECT name FROM j3_rows ORDER BY name');
+    assert.deepEqual(
+      rows.map((r) => r.name),
+      ['outside'],
+      'the rollback destroyed a committed write made outside the transaction',
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test('J3: concurrent transactions are serialised and neither loses its write', async () => {
+  // The mutex must make interleaved transactions safe rather than merely sequential-looking.
+  const client = new AsyncSqliteClient({ location: ':memory:' });
+  try {
+    await client.exec('CREATE TABLE j3_conc (name TEXT PRIMARY KEY)');
+
+    const committed = client.transaction(async () => {
+      await client.run('INSERT INTO j3_conc (name) VALUES (?)', ['committed']);
+      return 'ok';
+    });
+    const rolledBack = client.transaction(async () => {
+      await client.run('INSERT INTO j3_conc (name) VALUES (?)', ['doomed']);
+      throw new Error('this one rolls back');
+    });
+
+    const [first, second] = await Promise.allSettled([committed, rolledBack]);
+    assert.equal(first.status, 'fulfilled', 'the committing transaction did not commit');
+    assert.equal(second.status, 'rejected', 'the failing transaction did not roll back');
+
+    const rows = await client.all<{ name: string }>('SELECT name FROM j3_conc ORDER BY name');
+    assert.deepEqual(
+      rows.map((r) => r.name),
+      ['committed'],
+      'a concurrent rollback destroyed an unrelated committed write',
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test('J3: an illegal transition leaves state, events and audit completely untouched', async () => {
+  const client = new AsyncSqliteClient({ location: ':memory:' });
+  try {
+    await migrate(client, { dialect: 'sqlite' });
     const tasks = new TaskService({ client, clock: fixedClock(TEST_EPOCH), ids: uuidSource });
-    const task = tasks.createTask(taskInput() as never);
+    const task = await tasks.createTask(taskInput() as never);
 
     const before = {
       state: task.state,
-      events: countRows(client, 'task_events'),
-      audit: countRows(client, 'audit_log'),
+      events: await countRows(client, 'task_events'),
+      audit: await countRows(client, 'audit_log'),
     };
 
-    assert.throws(() => tasks.transition(task.id, 'completed', { actor: 'attacker' }));
+    await assert.rejects(tasks.transition(task.id, 'completed', { actor: 'attacker' }));
 
-    assert.equal(tasks.getTask(task.id)?.state, before.state);
-    assert.equal(countRows(client, 'task_events'), before.events, 'a refused transition wrote an event');
-    assert.equal(countRows(client, 'audit_log'), before.audit, 'a refused transition wrote an audit row');
+    assert.equal((await tasks.getTask(task.id))?.state, before.state);
+    assert.equal(
+      await countRows(client, 'task_events'),
+      before.events,
+      'a refused transition wrote an event',
+    );
+    assert.equal(
+      await countRows(client, 'audit_log'),
+      before.audit,
+      'a refused transition wrote an audit row',
+    );
   } finally {
-    client.close();
+    await client.close();
   }
 });
 
-test('J3: a state change and its audit row are never separable', () => {
-  const client = new SqliteClient({ location: ':memory:' });
+test('J3: a state change and its audit row are never separable', async () => {
+  const client = new AsyncSqliteClient({ location: ':memory:' });
   try {
-    migrate(client, { dialect: 'sqlite' });
+    await migrate(client, { dialect: 'sqlite' });
     const tasks = new TaskService({ client, clock: fixedClock(TEST_EPOCH), ids: uuidSource });
-    const task = tasks.createTask(taskInput() as never);
+    const task = await tasks.createTask(taskInput() as never);
 
-    const eventsBefore = countRows(client, 'task_events');
-    const auditBefore = countRows(client, 'audit_log');
-    tasks.transition(task.id, 'validated', { actor: 'core' });
+    const eventsBefore = await countRows(client, 'task_events');
+    const auditBefore = await countRows(client, 'audit_log');
+    await tasks.transition(task.id, 'validated', { actor: 'core' });
 
-    assert.equal(countRows(client, 'task_events'), eventsBefore + 1);
+    assert.equal(await countRows(client, 'task_events'), eventsBefore + 1);
     assert.equal(
-      countRows(client, 'audit_log'),
+      await countRows(client, 'audit_log'),
       auditBefore + 1,
       'state moved without an audit row — there is a window with no trail',
     );
   } finally {
-    client.close();
+    await client.close();
   }
 });
 
@@ -688,53 +767,53 @@ test('J3: a state change and its audit row are never separable', () => {
 // Restart recovery: close and genuinely reopen the database file.
 // ---------------------------------------------------------------------------
 
-test('J3: task state survives a real close-and-reopen of the database file', () => {
+test('J3: task state survives a real close-and-reopen of the database file', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'mk-j3-restart-'));
   const file = path.join(dir, 'restart.sqlite');
   let taskId = '';
   try {
     // --- process 1 ---
-    const first = new SqliteClient({ location: file });
-    migrate(first, { dialect: 'sqlite' });
+    const first = new AsyncSqliteClient({ location: file });
+    await migrate(first, { dialect: 'sqlite' });
     const tasks1 = new TaskService({ client: first, clock: fixedClock(TEST_EPOCH), ids: uuidSource });
-    const created = tasks1.createTask(taskInput({ idempotency_key: 'restart:1' }) as never);
+    const created = await tasks1.createTask(taskInput({ idempotency_key: 'restart:1' }) as never);
     taskId = created.id;
-    tasks1.transition(taskId, 'validated', { actor: 'core' });
-    tasks1.transition(taskId, 'planned', { actor: 'core' });
-    first.close();
+    await tasks1.transition(taskId, 'validated', { actor: 'core' });
+    await tasks1.transition(taskId, 'planned', { actor: 'core' });
+    await first.close();
     assert.equal(first.isOpen, false);
 
     // --- process 2: a genuinely new client over the same file ---
-    const second = new SqliteClient({ location: file });
-    const migration = migrate(second, { dialect: 'sqlite' });
+    const second = new AsyncSqliteClient({ location: file });
+    const migration = await migrate(second, { dialect: 'sqlite' });
     assert.equal(migration.applied, false, 'the schema was re-applied instead of recognised');
 
     const tasks2 = new TaskService({ client: second, clock: fixedClock(TEST_EPOCH), ids: uuidSource });
-    const recovered = tasks2.getTask(taskId);
+    const recovered = await tasks2.getTask(taskId);
     assert.ok(recovered !== undefined, 'the task vanished across the restart');
     assert.equal(recovered.state, 'planned', 'the task state was lost across the restart');
 
     // The idempotency key must still be honoured after the restart, so a replayed
     // upstream delivery cannot duplicate work that already happened.
-    const replayed = tasks2.createTask(taskInput({ idempotency_key: 'restart:1' }) as never);
+    const replayed = await tasks2.createTask(taskInput({ idempotency_key: 'restart:1' }) as never);
     assert.equal(replayed.id, taskId, 'idempotency was lost across the restart');
-    assert.equal(countRows(second, 'tasks'), 1);
+    assert.equal(await countRows(second, 'tasks'), 1);
 
-    second.close();
+    await second.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('J3: the emergency-stop flag survives a real close-and-reopen (stopped stays stopped)', () => {
+test('J3: the emergency-stop flag survives a real close-and-reopen (stopped stays stopped)', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'mk-j3-stop-'));
   const file = path.join(dir, 'stop.sqlite');
   const clock = manualClock();
   try {
     // --- process 1: engage the stop, then "crash" ---
-    const first = createSqliteClient(file);
-    initEmergencyStop(first);
-    const engaged = engageEmergencyStop(
+    const first = createAsyncSqliteClient(file);
+    await initEmergencyStop(first);
+    const engaged = await engageEmergencyStop(
       first,
       {
         actor: 'tg:111222333',
@@ -748,94 +827,102 @@ test('J3: the emergency-stop flag survives a real close-and-reopen (stopped stay
     );
     assert.equal(engaged.flag.stopped, true);
     assert.deepEqual([...engaged.marked_for_cancellation], ['t-1'], 'risk filtering is wrong');
-    first.close();
+    await first.close();
 
     // --- process 2: a fresh client must still be stopped ---
-    const second = createSqliteClient(file);
-    assert.equal(isStopped(second), true, 'THE EMERGENCY STOP DID NOT SURVIVE THE RESTART');
+    const second = createAsyncSqliteClient(file);
+    assert.equal(await isStopped(second), true, 'THE EMERGENCY STOP DID NOT SURVIVE THE RESTART');
 
     // New spending work is refused...
-    const newWork = admitIntake(second, { read_only: false, description: 'run a research task' });
+    const newWork = await admitIntake(second, {
+      read_only: false,
+      description: 'run a research task',
+    });
     assert.equal(newWork.admitted, false, 'new work was admitted while stopped');
     // ...but read-only status still answers, so the operator is not locked out.
-    const status = admitIntake(second, { read_only: true, description: '/status' });
+    const status = await admitIntake(second, { read_only: true, description: '/status' });
     assert.equal(status.admitted, true, 'the operator was locked out of their own diagnostics');
 
     // A controlled resume clears it, and that also survives.
-    resumeFromEmergencyStop(
+    await resumeFromEmergencyStop(
       second,
       { actor: 'tg:111222333', reason: 'spend investigated' },
       { clock: clock.now, newId: sequentialIds('ev2') },
     );
-    second.close();
+    await second.close();
 
-    const third = createSqliteClient(file);
-    assert.equal(isStopped(third), false, 'the resume did not survive the restart');
-    assert.equal(admitIntake(third, { read_only: false, description: 'work' }).admitted, true);
-    third.close();
+    const third = createAsyncSqliteClient(file);
+    assert.equal(await isStopped(third), false, 'the resume did not survive the restart');
+    assert.equal((await admitIntake(third, { read_only: false, description: 'work' })).admitted, true);
+    await third.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('J3: a crash DURING the stop transaction leaves the flag consistent, never half-set', () => {
+test('J3: a crash DURING the stop transaction leaves the flag consistent, never half-set', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'mk-j3-stop2-'));
   const file = path.join(dir, 'stop.sqlite');
   const clock = manualClock();
   try {
-    const client = createSqliteClient(file);
-    initEmergencyStop(client);
+    const client = createAsyncSqliteClient(file);
+    await initEmergencyStop(client);
 
-    assert.throws(() => {
-      client.transaction(() => {
-        client.run(
+    await assert.rejects(
+      client.transaction(async () => {
+        await client.run(
           `INSERT INTO system_flags (key, value, actor, reason, updated_at) VALUES (?,?,?,?,?)`,
           ['emergency_stop', 'on', 'attacker', 'half-written', new Date(clock.now()).toISOString()],
         );
         throw new Error('crash mid-stop');
-      });
-    }, /crash mid-stop/);
+      }),
+      /crash mid-stop/,
+    );
 
-    assert.equal(isStopped(client), false, 'a rolled-back stop left the system in a half-stopped state');
-    client.close();
+    assert.equal(
+      await isStopped(client),
+      false,
+      'a rolled-back stop left the system in a half-stopped state',
+    );
+    await client.close();
 
-    const reopened = createSqliteClient(file);
-    assert.equal(isStopped(reopened), false);
-    reopened.close();
+    const reopened = createAsyncSqliteClient(file);
+    assert.equal(await isStopped(reopened), false);
+    await reopened.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('J3: the iteration cap survives a restart — a resumed task cannot loop past it', () => {
+test('J3: the iteration cap survives a restart — a resumed task cannot loop past it', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'mk-j3-cap-'));
   const file = path.join(dir, 'cap.sqlite');
   try {
-    const first = new SqliteClient({ location: file });
-    migrate(first, { dialect: 'sqlite' });
+    const first = new AsyncSqliteClient({ location: file });
+    await migrate(first, { dialect: 'sqlite' });
     const tasks1 = new TaskService({ client: first, clock: fixedClock(TEST_EPOCH), ids: uuidSource });
-    const task = tasks1.createTask(
+    const task = await tasks1.createTask(
       taskInput({ idempotency_key: 'cap:1', max_iterations: 2 }) as never,
     );
-    tasks1.transition(task.id, 'validated', { actor: 'core' });
-    tasks1.transition(task.id, 'planned', { actor: 'core' });
-    tasks1.transition(task.id, 'queued', { actor: 'core' });
-    tasks1.transition(task.id, 'running', { actor: 'core' });
-    tasks1.transition(task.id, 'failed', { actor: 'core' });
-    tasks1.transition(task.id, 'queued', { actor: 'core' });
-    tasks1.transition(task.id, 'running', { actor: 'core' });
-    assert.equal(tasks1.getTask(task.id)?.iterations, 2);
-    first.close();
+    await tasks1.transition(task.id, 'validated', { actor: 'core' });
+    await tasks1.transition(task.id, 'planned', { actor: 'core' });
+    await tasks1.transition(task.id, 'queued', { actor: 'core' });
+    await tasks1.transition(task.id, 'running', { actor: 'core' });
+    await tasks1.transition(task.id, 'failed', { actor: 'core' });
+    await tasks1.transition(task.id, 'queued', { actor: 'core' });
+    await tasks1.transition(task.id, 'running', { actor: 'core' });
+    assert.equal((await tasks1.getTask(task.id))?.iterations, 2);
+    await first.close();
 
-    const second = new SqliteClient({ location: file });
+    const second = new AsyncSqliteClient({ location: file });
     const tasks2 = new TaskService({ client: second, clock: fixedClock(TEST_EPOCH), ids: uuidSource });
-    tasks2.transition(task.id, 'failed', { actor: 'core' });
-    const outcome = tasks2.transition(task.id, 'queued', { actor: 'core' });
+    await tasks2.transition(task.id, 'failed', { actor: 'core' });
+    const outcome = await tasks2.transition(task.id, 'queued', { actor: 'core' });
     assert.equal(outcome.to, 'queued');
-    const capped = tasks2.transition(task.id, 'running', { actor: 'core' });
+    const capped = await tasks2.transition(task.id, 'running', { actor: 'core' });
     assert.equal(capped.quarantined, true, 'the iteration cap was reset by the restart');
     assert.equal(capped.to, 'quarantined');
-    second.close();
+    await second.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -845,11 +932,11 @@ test('J3: the iteration cap survives a restart — a resumed task cannot loop pa
 // A replayed final failure must produce exactly ONE dead letter.
 // ---------------------------------------------------------------------------
 
-test('J3: a replayed final failure produces exactly one dead letter', () => {
-  const client = createSqliteClient(':memory:');
+test('J3: a replayed final failure produces exactly one dead letter', async () => {
+  const client = createAsyncSqliteClient(':memory:');
   const clock = manualClock();
   try {
-    initDeadLetterStore(client);
+    await initDeadLetterStore(client);
     const event = createEvent(
       {
         type: 'task.result',
@@ -861,11 +948,14 @@ test('J3: a replayed final failure produces exactly one dead letter', () => {
       { clock: clock.now, newId: sequentialIds('ev') },
     );
 
+    // Awaited inside the loop on purpose: these replays must be applied in order so the
+    // retained attempt count is the highest one, and a floating promise here would drop
+    // the write entirely while the test still passed.
     const results = [];
     for (let attempt = 1; attempt <= 6; attempt += 1) {
       clock.advance(1_000);
       results.push(
-        enqueueDeadLetter(
+        await enqueueDeadLetter(
           client,
           { event, attempts: attempt, reason: 'all providers exhausted' },
           { clock: clock.now, newId: sequentialIds('dl') },
@@ -878,75 +968,90 @@ test('J3: a replayed final failure produces exactly one dead letter', () => {
       assert.equal(result.created, false, 'a replayed failure created a second dead letter');
     }
 
-    const rows = listDeadLetters(client);
+    const rows = await listDeadLetters(client);
     assert.equal(rows.length, 1, `the dead-letter queue holds ${rows.length} rows for one failure`);
     assert.equal(rows[0].attempts, 6, 'the highest attempt count was not retained');
     assert.equal(rows[0].status, 'dead');
     assert.equal(
-      countAll(client, 'dead_letters', 'telegram:update:777'),
+      await countAll(client, 'dead_letters', 'telegram:update:777'),
       1,
       'the idempotency key is not unique in the queue',
     );
   } finally {
-    client.close();
+    await client.close();
   }
 });
 
-function countAll(client: ReturnType<typeof createSqliteClient>, table: string, key: string): number {
-  const row = client.get<{ n: number }>(
+async function countAll(
+  client: ReturnType<typeof createAsyncSqliteClient>,
+  table: string,
+  key: string,
+): Promise<number> {
+  const row = await client.get<{ n: number }>(
     `SELECT COUNT(*) AS n FROM ${table} WHERE idempotency_key = ?`,
     [key],
   );
   return row === undefined ? 0 : Number(row.n);
 }
 
-test('J3: two genuinely DIFFERENT failures produce two dead letters', () => {
+test('J3: two genuinely DIFFERENT failures produce two dead letters', async () => {
   // Guards against the previous test passing because enqueue is broken and never inserts.
-  const client = createSqliteClient(':memory:');
+  const client = createAsyncSqliteClient(':memory:');
   const clock = manualClock();
   try {
-    initDeadLetterStore(client);
+    await initDeadLetterStore(client);
     for (const key of ['telegram:update:1', 'telegram:update:2']) {
       const event = createEvent(
         { type: 'task.result', idempotency_key: key, task_id: 't', actor: 'w', payload: {} },
         { clock: clock.now, newId: sequentialIds(`ev-${key}`) },
       );
-      enqueueDeadLetter(
+      await enqueueDeadLetter(
         client,
         { event, attempts: 3, reason: 'exhausted' },
         { clock: clock.now, newId: sequentialIds(`dl-${key}`) },
       );
     }
-    assert.equal(listDeadLetters(client).length, 2);
+    assert.equal((await listDeadLetters(client)).length, 2);
   } finally {
-    client.close();
+    await client.close();
   }
 });
 
-test('J3: a dead letter enqueued inside a rolled-back transaction does not persist', () => {
-  const client = createSqliteClient(':memory:');
+test('J3: a dead letter enqueued inside a rolled-back transaction does not persist', async () => {
+  const client = createAsyncSqliteClient(':memory:');
   const clock = manualClock();
   try {
-    initDeadLetterStore(client);
+    await initDeadLetterStore(client);
     const event = createEvent(
       { type: 'task.result', idempotency_key: 'rollback:1', task_id: 't', actor: 'w', payload: {} },
       { clock: clock.now, newId: sequentialIds('ev') },
     );
 
-    assert.throws(() => {
-      client.transaction(() => {
-        enqueueDeadLetter(
+    // The enqueue MUST be awaited inside the transaction. Left floating it would not have
+    // completed before the throw, and the test would then pass because the write never
+    // happened rather than because it was rolled back — a strictly weaker assertion.
+    await assert.rejects(
+      client.transaction(async () => {
+        await enqueueDeadLetter(
           client,
           { event, attempts: 1, reason: 'exhausted' },
           { clock: clock.now, newId: sequentialIds('dl') },
         );
+        // Prove the row really existed inside the transaction, so the assertion below is
+        // testing rollback and not a no-op.
+        assert.equal(
+          (await listDeadLetters(client)).length,
+          1,
+          'the dead letter was never written inside the transaction',
+        );
         throw new Error('crash after enqueue');
-      });
-    }, /crash after enqueue/);
+      }),
+      /crash after enqueue/,
+    );
 
-    assert.equal(listDeadLetters(client).length, 0, 'a rolled-back dead letter persisted');
+    assert.equal((await listDeadLetters(client)).length, 0, 'a rolled-back dead letter persisted');
   } finally {
-    client.close();
+    await client.close();
   }
 });
 

@@ -86,9 +86,9 @@
         "kind": "test-suite",
         "target": "packages/core/**/*.test.ts",
         "status": "pass",
-        "detail": "128 passed, 0 failed",
+        "detail": "141 passed, 0 failed",
         "tests": {
-          "pass": 128,
+          "pass": 141,
           "fail": 0
         }
       },
@@ -108,9 +108,9 @@
         "kind": "test-suite",
         "target": "packages/telegram/**/*.test.ts",
         "status": "pass",
-        "detail": "256 passed, 0 failed",
+        "detail": "296 passed, 0 failed",
         "tests": {
-          "pass": 256,
+          "pass": 296,
           "fail": 0
         }
       },
@@ -161,9 +161,9 @@
         "kind": "test-suite",
         "target": "tests/redteam/**/*.test.ts",
         "status": "pass",
-        "detail": "229 passed, 0 failed",
+        "detail": "231 passed, 0 failed",
         "tests": {
-          "pass": 229,
+          "pass": 231,
           "fail": 0
         }
       },
@@ -195,7 +195,7 @@
         "kind": "script",
         "target": "scripts/scan-prohibited-providers.ts",
         "status": "pass",
-        "detail": "exit=0 scanned 199 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found"
+        "detail": "exit=0 scanned 210 file(s), excluded 6 path(s) by policy, skipped 0 | PASS: no prohibited provider references found"
       },
       {
         "id": "secrets-scan",
@@ -205,13 +205,20 @@
         "detail": "exit=0 secrets-scan: CLEAN (/Users/mkazi/AI Automation July/mk-ai-org) — 0 expected skip(s)"
       },
       {
+        "id": "vacuous-assert-scan",
+        "kind": "script",
+        "target": "scripts/scan-vacuous-asserts.ts",
+        "status": "pass",
+        "detail": "exit=0 vacuous-assert scan: CLEAN"
+      },
+      {
         "id": "scanner-tests",
         "kind": "test-suite",
         "target": "tests/scripts/**/*.test.ts",
         "status": "pass",
-        "detail": "11 passed, 0 failed",
+        "detail": "18 passed, 0 failed",
         "tests": {
-          "pass": 11,
+          "pass": 18,
           "fail": 0
         }
       },
@@ -262,7 +269,7 @@
     ]
   },
   "totals": {
-    "pass": 964,
+    "pass": 1026,
     "fail": 0
   }
 }

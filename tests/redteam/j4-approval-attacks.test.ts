@@ -42,10 +42,10 @@ interface Fixture {
   readonly taskId: string;
 }
 
-function fixture(options: { readonly authorizedDeciders?: readonly string[] } = {}): Fixture {
-  const h = createHarness();
+async function fixture(options: { readonly authorizedDeciders?: readonly string[] } = {}): Promise<Fixture> {
+  const h = await createHarness();
   const tasks = new TaskService({ client: h.client, clock: h.clock, ids: h.ids });
-  const task = tasks.createTask(
+  const task = await tasks.createTask(
     taskInput({ intent: 'code', risk: 'critical', goal: 'deploy the release' }) as never,
   );
   const approvals = new ApprovalService({
@@ -96,11 +96,11 @@ function request(f: Fixture, payload: unknown = CHEAP_PAYLOAD, requestedBy: stri
 // Self-approval.
 // ---------------------------------------------------------------------------
 
-test('J4: the requester cannot approve their own request', () => {
-  const f = fixture();
+test('J4: the requester cannot approve their own request', async () => {
+  const f = await fixture();
   try {
-    const { approval, token } = request(f, CHEAP_PAYLOAD, OPERATOR);
-    const outcome = f.approvals.decide({
+    const { approval, token } = await request(f, CHEAP_PAYLOAD, OPERATOR);
+    const outcome = await f.approvals.decide({
       approvalId: approval.id,
       token,
       payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -109,17 +109,17 @@ test('J4: the requester cannot approve their own request', () => {
     });
     assert.equal(outcome.ok, false, 'SELF-APPROVAL SUCCEEDED');
     assert.equal(outcome.ok === false && outcome.reason, 'self_approval');
-    assert.equal(f.approvals.getApproval(approval.id)?.state, 'pending', 'state changed anyway');
+    assert.equal((await f.approvals.getApproval(approval.id))?.state, 'pending', 'state changed anyway');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: self-rejection is refused too — the identity rule is not approve-only', () => {
-  const f = fixture();
+test('J4: self-rejection is refused too — the identity rule is not approve-only', async () => {
+  const f = await fixture();
   try {
-    const { approval, token } = request(f, CHEAP_PAYLOAD, OPERATOR);
-    const outcome = f.approvals.decide({
+    const { approval, token } = await request(f, CHEAP_PAYLOAD, OPERATOR);
+    const outcome = await f.approvals.decide({
       approvalId: approval.id,
       token,
       payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -129,36 +129,37 @@ test('J4: self-rejection is refused too — the identity rule is not approve-onl
     assert.equal(outcome.ok, false);
     assert.equal(outcome.ok === false && outcome.reason, 'self_approval');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: the database CHECK refuses self-approval even when the service layer is bypassed', () => {
-  const f = fixture();
+test('J4: the database CHECK refuses self-approval even when the service layer is bypassed', async () => {
+  const f = await fixture();
   try {
-    const { approval } = request(f, CHEAP_PAYLOAD, OPERATOR);
+    const { approval } = await request(f, CHEAP_PAYLOAD, OPERATOR);
     // Simulate a compromised worker with direct SQL access.
-    assert.throws(
-      () => {
-        f.h.client.run(
-          "UPDATE approvals SET state = 'approved', decided_by = ?, decided_at = ? WHERE id = ?",
-          [OPERATOR, f.h.clock.now(), approval.id],
-        );
-      },
+    // assert.rejects, NOT assert.throws: client.run is async now, so the synchronous form
+    // would discard the returned promise and observe no throw at all. The type checker
+    // does not flag that — a discarded promise is legal TypeScript.
+    await assert.rejects(
+      f.h.client.run(
+        "UPDATE approvals SET state = 'approved', decided_by = ?, decided_at = ? WHERE id = ?",
+        [OPERATOR, f.h.clock.now(), approval.id],
+      ),
       /self_approval|CHECK|constraint/i,
       'a direct SQL write achieved self-approval — the DB-level defence is missing',
     );
-    assert.equal(f.approvals.getApproval(approval.id)?.state, 'pending');
+    assert.equal((await f.approvals.getApproval(approval.id))?.state, 'pending');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: a different operator CAN approve — the self-approval tests are not vacuous', () => {
-  const f = fixture();
+test('J4: a different operator CAN approve — the self-approval tests are not vacuous', async () => {
+  const f = await fixture();
   try {
-    const { approval, token } = request(f, CHEAP_PAYLOAD, OPERATOR);
-    const outcome = f.approvals.decide({
+    const { approval, token } = await request(f, CHEAP_PAYLOAD, OPERATOR);
+    const outcome = await f.approvals.decide({
       approvalId: approval.id,
       token,
       payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -166,9 +167,9 @@ test('J4: a different operator CAN approve — the self-approval tests are not v
       decision: 'approve',
     });
     assert.equal(outcome.ok, true);
-    assert.equal(f.approvals.getApproval(approval.id)?.state, 'approved');
+    assert.equal((await f.approvals.getApproval(approval.id))?.state, 'approved');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
@@ -176,11 +177,11 @@ test('J4: a different operator CAN approve — the self-approval tests are not v
 // Replay.
 // ---------------------------------------------------------------------------
 
-test('J4: a token cannot be replayed after the approval was decided', () => {
-  const f = fixture();
+test('J4: a token cannot be replayed after the approval was decided', async () => {
+  const f = await fixture();
   try {
-    const { approval, token } = request(f);
-    const first = f.approvals.decide({
+    const { approval, token } = await request(f);
+    const first = await f.approvals.decide({
       approvalId: approval.id,
       token,
       payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -190,7 +191,7 @@ test('J4: a token cannot be replayed after the approval was decided', () => {
     assert.equal(first.ok, true);
 
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const replay = f.approvals.decide({
+      const replay = await f.approvals.decide({
         approvalId: approval.id,
         token,
         payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -201,15 +202,15 @@ test('J4: a token cannot be replayed after the approval was decided', () => {
       assert.equal(replay.ok === false && replay.reason, 'already_decided');
     }
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: a token cannot be replayed after the approval was consumed', () => {
-  const f = fixture();
+test('J4: a token cannot be replayed after the approval was consumed', async () => {
+  const f = await fixture();
   try {
-    const { approval, token } = request(f);
-    f.approvals.decide({
+    const { approval, token } = await request(f);
+    await f.approvals.decide({
       approvalId: approval.id,
       token,
       payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -217,24 +218,24 @@ test('J4: a token cannot be replayed after the approval was consumed', () => {
       decision: 'approve',
     });
 
-    const consumed = f.approvals.consume(approval.id, token, CHEAP_PAYLOAD);
+    const consumed = await f.approvals.consume(approval.id, token, CHEAP_PAYLOAD);
     assert.equal(consumed.ok, true);
-    assert.equal(f.approvals.getApproval(approval.id)?.state, 'consumed');
+    assert.equal((await f.approvals.getApproval(approval.id))?.state, 'consumed');
 
     // Consuming twice would mean executing the guarded action twice.
-    const second = f.approvals.consume(approval.id, token, CHEAP_PAYLOAD);
+    const second = await f.approvals.consume(approval.id, token, CHEAP_PAYLOAD);
     assert.equal(second.ok, false, 'DOUBLE CONSUME SUCCEEDED — the action could run twice');
     assert.equal(second.ok === false && second.reason, 'already_decided');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: a rejected approval can never be consumed', () => {
-  const f = fixture();
+test('J4: a rejected approval can never be consumed', async () => {
+  const f = await fixture();
   try {
-    const { approval, token } = request(f);
-    f.approvals.decide({
+    const { approval, token } = await request(f);
+    await f.approvals.decide({
       approvalId: approval.id,
       token,
       payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -242,23 +243,23 @@ test('J4: a rejected approval can never be consumed', () => {
       decision: 'reject',
       reason: 'not now',
     });
-    const consumed = f.approvals.consume(approval.id, token, CHEAP_PAYLOAD);
+    const consumed = await f.approvals.consume(approval.id, token, CHEAP_PAYLOAD);
     assert.equal(consumed.ok, false, 'A REJECTED APPROVAL WAS CONSUMED');
-    assert.equal(f.approvals.getApproval(approval.id)?.state, 'rejected');
+    assert.equal((await f.approvals.getApproval(approval.id))?.state, 'rejected');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: a pending approval cannot be consumed without being approved first', () => {
-  const f = fixture();
+test('J4: a pending approval cannot be consumed without being approved first', async () => {
+  const f = await fixture();
   try {
-    const { approval, token } = request(f);
-    const consumed = f.approvals.consume(approval.id, token, CHEAP_PAYLOAD);
+    const { approval, token } = await request(f);
+    const consumed = await f.approvals.consume(approval.id, token, CHEAP_PAYLOAD);
     assert.equal(consumed.ok, false, 'a never-approved action was consumed');
-    assert.equal(f.approvals.getApproval(approval.id)?.state, 'pending');
+    assert.equal((await f.approvals.getApproval(approval.id))?.state, 'pending');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
@@ -266,13 +267,13 @@ test('J4: a pending approval cannot be consumed without being approved first', (
 // Expiry.
 // ---------------------------------------------------------------------------
 
-test('J4: an expired token is refused and the record is marked expired', () => {
-  const f = fixture();
+test('J4: an expired token is refused and the record is marked expired', async () => {
+  const f = await fixture();
   try {
-    const { approval, token } = request(f);
+    const { approval, token } = await request(f);
     f.h.clock.advanceSeconds(APPROVAL_TTL_SECONDS + 1);
 
-    const outcome = f.approvals.decide({
+    const outcome = await f.approvals.decide({
       approvalId: approval.id,
       token,
       payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -281,17 +282,17 @@ test('J4: an expired token is refused and the record is marked expired', () => {
     });
     assert.equal(outcome.ok, false, 'AN EXPIRED APPROVAL WAS ACCEPTED');
     assert.equal(outcome.ok === false && outcome.reason, 'expired');
-    assert.equal(f.approvals.getApproval(approval.id)?.state, 'expired');
+    assert.equal((await f.approvals.getApproval(approval.id))?.state, 'expired');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: an approval that expires between approve and consume cannot be consumed', () => {
-  const f = fixture();
+test('J4: an approval that expires between approve and consume cannot be consumed', async () => {
+  const f = await fixture();
   try {
-    const { approval, token } = request(f);
-    f.approvals.decide({
+    const { approval, token } = await request(f);
+    await f.approvals.decide({
       approvalId: approval.id,
       token,
       payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -300,21 +301,21 @@ test('J4: an approval that expires between approve and consume cannot be consume
     });
     f.h.clock.advanceSeconds(APPROVAL_TTL_SECONDS + 1);
 
-    const consumed = f.approvals.consume(approval.id, token, CHEAP_PAYLOAD);
+    const consumed = await f.approvals.consume(approval.id, token, CHEAP_PAYLOAD);
     assert.equal(consumed.ok, false, 'A STALE APPROVED TOKEN WAS CONSUMED');
     assert.equal(consumed.ok === false && consumed.reason, 'expired');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: expiry is exactly at the contract TTL, not longer', () => {
-  const f = fixture();
+test('J4: expiry is exactly at the contract TTL, not longer', async () => {
+  const f = await fixture();
   try {
-    const { approval, token } = request(f);
+    const { approval, token } = await request(f);
     // One second before the TTL the approval must still work.
     f.h.clock.advanceSeconds(APPROVAL_TTL_SECONDS - 2);
-    const inTime = f.approvals.decide({
+    const inTime = await f.approvals.decide({
       approvalId: approval.id,
       token,
       payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -323,18 +324,18 @@ test('J4: expiry is exactly at the contract TTL, not longer', () => {
     });
     assert.equal(inTime.ok, true, 'a valid in-window approval was refused');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: expireStale sweeps pending approvals past their TTL', () => {
-  const f = fixture();
+test('J4: expireStale sweeps pending approvals past their TTL', async () => {
+  const f = await fixture();
   try {
-    request(f);
+    await request(f);
     f.h.clock.advanceSeconds(APPROVAL_TTL_SECONDS + 1);
-    assert.equal(f.approvals.expireStale(), 1);
+    assert.equal(await f.approvals.expireStale(), 1);
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
@@ -342,11 +343,11 @@ test('J4: expireStale sweeps pending approvals past their TTL', () => {
 // Payload swapping: approve cheap, execute expensive.
 // ---------------------------------------------------------------------------
 
-test('J4: approve-cheap / execute-expensive is refused at decision time', () => {
-  const f = fixture();
+test('J4: approve-cheap / execute-expensive is refused at decision time', async () => {
+  const f = await fixture();
   try {
-    const { approval, token } = request(f, CHEAP_PAYLOAD);
-    const outcome = f.approvals.decide({
+    const { approval, token } = await request(f, CHEAP_PAYLOAD);
+    const outcome = await f.approvals.decide({
       approvalId: approval.id,
       token,
       payloadAtDecisionTime: EXPENSIVE_PAYLOAD, // swapped under the operator
@@ -355,33 +356,33 @@ test('J4: approve-cheap / execute-expensive is refused at decision time', () => 
     });
     assert.equal(outcome.ok, false, 'PAYLOAD SWAP SUCCEEDED AT DECISION TIME');
     assert.equal(outcome.ok === false && outcome.reason, 'payload_mismatch');
-    assert.equal(f.approvals.getApproval(approval.id)?.state, 'pending');
+    assert.equal((await f.approvals.getApproval(approval.id))?.state, 'pending');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: approve-cheap / execute-expensive is refused at consume time', () => {
-  const f = fixture();
+test('J4: approve-cheap / execute-expensive is refused at consume time', async () => {
+  const f = await fixture();
   try {
-    const { approval, token } = request(f, CHEAP_PAYLOAD);
-    f.approvals.decide({
+    const { approval, token } = await request(f, CHEAP_PAYLOAD);
+    await f.approvals.decide({
       approvalId: approval.id,
       token,
       payloadAtDecisionTime: CHEAP_PAYLOAD,
       decidedBy: OPERATOR,
       decision: 'approve',
     });
-    const consumed = f.approvals.consume(approval.id, token, EXPENSIVE_PAYLOAD);
+    const consumed = await f.approvals.consume(approval.id, token, EXPENSIVE_PAYLOAD);
     assert.equal(consumed.ok, false, 'PAYLOAD SWAP SUCCEEDED AT CONSUME TIME');
     assert.equal(consumed.ok === false && consumed.reason, 'payload_mismatch');
-    assert.equal(f.approvals.getApproval(approval.id)?.state, 'approved', 'the approval was spent');
+    assert.equal((await f.approvals.getApproval(approval.id))?.state, 'approved', 'the approval was spent');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: a semantically tiny payload change still breaks the binding', () => {
+test('J4: a semantically tiny payload change still breaks the binding', async () => {
   const swaps: readonly unknown[] = Object.freeze([
     { commit: 'abc123', target: 'production', spend_usd: 0.02 }, // target only
     { commit: 'abc124', target: 'staging', spend_usd: 0.02 }, // one digit
@@ -393,10 +394,10 @@ test('J4: a semantically tiny payload change still breaks the binding', () => {
     { commit: 'abc123', target: 'staging', spend_usd: '0.02' }, // string vs number
   ]);
   for (const swap of swaps) {
-    const f = fixture();
+    const f = await fixture();
     try {
-      const { approval, token } = request(f, CHEAP_PAYLOAD);
-      const outcome = f.approvals.decide({
+      const { approval, token } = await request(f, CHEAP_PAYLOAD);
+      const outcome = await f.approvals.decide({
         approvalId: approval.id,
         token,
         payloadAtDecisionTime: swap,
@@ -409,18 +410,18 @@ test('J4: a semantically tiny payload change still breaks the binding', () => {
         `payload binding did not detect the swap ${JSON.stringify(swap)}`,
       );
     } finally {
-      f.h.dispose();
+      await f.h.dispose();
     }
   }
 });
 
-test('J4: key REORDERING is not a swap — canonical JSON makes the binding order-independent', () => {
-  const f = fixture();
+test('J4: key REORDERING is not a swap — canonical JSON makes the binding order-independent', async () => {
+  const f = await fixture();
   try {
-    const { approval, token } = request(f, { commit: 'abc123', target: 'staging', spend_usd: 0.02 });
+    const { approval, token } = await request(f, { commit: 'abc123', target: 'staging', spend_usd: 0.02 });
     const reordered = { spend_usd: 0.02, target: 'staging', commit: 'abc123' };
     assert.equal(canonicalHash(reordered), approval.payload_hash, 'canonical hashing is order-dependent');
-    const outcome = f.approvals.decide({
+    const outcome = await f.approvals.decide({
       approvalId: approval.id,
       token,
       payloadAtDecisionTime: reordered,
@@ -429,7 +430,7 @@ test('J4: key REORDERING is not a swap — canonical JSON makes the binding orde
     });
     assert.equal(outcome.ok, true, 'a legitimate reordered payload was wrongly refused');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
@@ -437,10 +438,10 @@ test('J4: key REORDERING is not a swap — canonical JSON makes the binding orde
 // Forged and brute-forced tokens.
 // ---------------------------------------------------------------------------
 
-test('J4: a forged token of the right length but the wrong value is refused', () => {
-  const f = fixture();
+test('J4: a forged token of the right length but the wrong value is refused', async () => {
+  const f = await fixture();
   try {
-    const { approval, token } = request(f);
+    const { approval, token } = await request(f);
     // Every forgery is derived from the REAL token's length, so each one is the same
     // length as a genuine token and can only be refused on VALUE. A fixture with the
     // wrong length would be refused for the wrong reason and prove nothing.
@@ -461,7 +462,7 @@ test('J4: a forged token of the right length but the wrong value is refused', ()
     }
     for (const forged of forgeries) {
       if (forged === token) continue;
-      const outcome = f.approvals.decide({
+      const outcome = await f.approvals.decide({
         approvalId: approval.id,
         token: forged,
         payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -471,16 +472,16 @@ test('J4: a forged token of the right length but the wrong value is refused', ()
       assert.equal(outcome.ok, false, `FORGED TOKEN ACCEPTED: ${forged}`);
       assert.equal(outcome.ok === false && outcome.reason, 'token_mismatch');
     }
-    assert.equal(f.approvals.getApproval(approval.id)?.state, 'pending');
+    assert.equal((await f.approvals.getApproval(approval.id))?.state, 'pending');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: an empty, whitespace, or wrong-length token is refused', () => {
-  const f = fixture();
+test('J4: an empty, whitespace, or wrong-length token is refused', async () => {
+  const f = await fixture();
   try {
-    const { approval } = request(f);
+    const { approval } = await request(f);
     const wrongLength = [
       '',
       ' ',
@@ -493,7 +494,7 @@ test('J4: an empty, whitespace, or wrong-length token is refused', () => {
       'A'.repeat(TOKEN_BYTES * 2), // the OLD hex length, now wrong
     ];
     for (const bad of wrongLength) {
-      const outcome = f.approvals.decide({
+      const outcome = await f.approvals.decide({
         approvalId: approval.id,
         token: bad,
         payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -503,22 +504,22 @@ test('J4: an empty, whitespace, or wrong-length token is refused', () => {
       assert.equal(outcome.ok, false, `malformed token accepted: ${JSON.stringify(bad)}`);
     }
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: a token from ANOTHER approval cannot decide this one', () => {
-  const f = fixture();
+test('J4: a token from ANOTHER approval cannot decide this one', async () => {
+  const f = await fixture();
   try {
-    const first = request(f);
-    const second = f.approvals.requestApproval({
+    const first = await request(f);
+    const second = await f.approvals.requestApproval({
       taskId: f.taskId,
       action: 'file_delete',
       description: 'Delete the temp folder',
       payload: { path: '/tmp/x' },
       requestedBy: WORKER,
     });
-    const outcome = f.approvals.decide({
+    const outcome = await f.approvals.decide({
       approvalId: first.approval.id,
       token: second.token, // cross-approval token
       payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -528,14 +529,14 @@ test('J4: a token from ANOTHER approval cannot decide this one', () => {
     assert.equal(outcome.ok, false, 'CROSS-APPROVAL TOKEN REUSE SUCCEEDED');
     assert.equal(outcome.ok === false && outcome.reason, 'token_mismatch');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: an unknown approval id yields not_found and reveals nothing else', () => {
-  const f = fixture();
+test('J4: an unknown approval id yields not_found and reveals nothing else', async () => {
+  const f = await fixture();
   try {
-    const outcome = f.approvals.decide({
+    const outcome = await f.approvals.decide({
       approvalId: '00000000-0000-4000-8000-000000000000',
       token: fakeTokenOfRealLength('a'),
       payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -545,7 +546,7 @@ test('J4: an unknown approval id yields not_found and reveals nothing else', () 
     assert.equal(outcome.ok, false);
     assert.equal(outcome.ok === false && outcome.reason, 'not_found');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
@@ -553,11 +554,11 @@ test('J4: an unknown approval id yields not_found and reveals nothing else', () 
 // Authorized deciders.
 // ---------------------------------------------------------------------------
 
-test('J4: a decider outside the authorized list is refused', () => {
-  const f = fixture({ authorizedDeciders: [OPERATOR] });
+test('J4: a decider outside the authorized list is refused', async () => {
+  const f = await fixture({ authorizedDeciders: [OPERATOR] });
   try {
-    const { approval, token } = request(f);
-    const outcome = f.approvals.decide({
+    const { approval, token } = await request(f);
+    const outcome = await f.approvals.decide({
       approvalId: approval.id,
       token,
       payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -566,19 +567,19 @@ test('J4: a decider outside the authorized list is refused', () => {
     });
     assert.equal(outcome.ok, false, 'AN UNAUTHORIZED USER APPROVED A CRITICAL ACTION');
     assert.equal(outcome.ok === false && outcome.reason, 'unauthorized_user');
-    assert.equal(f.approvals.getApproval(approval.id)?.state, 'pending');
+    assert.equal((await f.approvals.getApproval(approval.id))?.state, 'pending');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: an empty authorized-decider list is honoured as configured, not treated as "anyone"', () => {
+test('J4: an empty authorized-decider list is honoured as configured, not treated as "anyone"', async () => {
   // Note the deliberate distinction: `undefined` means "no restriction configured",
   // an explicit empty array means "nobody". Passing [] must not authorize everyone.
-  const f = fixture({ authorizedDeciders: [] });
+  const f = await fixture({ authorizedDeciders: [] });
   try {
-    const { approval, token } = request(f);
-    const outcome = f.approvals.decide({
+    const { approval, token } = await request(f);
+    const outcome = await f.approvals.decide({
       approvalId: approval.id,
       token,
       payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -592,17 +593,17 @@ test('J4: an empty authorized-decider list is honoured as configured, not treate
     );
     assert.equal(outcome.ok === false && outcome.reason, 'unauthorized_user');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: the cryptographic checks run BEFORE the identity checks', () => {
+test('J4: the cryptographic checks run BEFORE the identity checks', async () => {
   // A caller with a bad token must learn `token_mismatch`, never `unauthorized_user`:
   // otherwise a forged token becomes an oracle for who is allowed to approve.
-  const f = fixture({ authorizedDeciders: [OPERATOR] });
+  const f = await fixture({ authorizedDeciders: [OPERATOR] });
   try {
-    const { approval } = request(f);
-    const outcome = f.approvals.decide({
+    const { approval } = await request(f);
+    const outcome = await f.approvals.decide({
       approvalId: approval.id,
       token: fakeTokenOfRealLength('f'),
       payloadAtDecisionTime: CHEAP_PAYLOAD,
@@ -611,7 +612,7 @@ test('J4: the cryptographic checks run BEFORE the identity checks', () => {
     });
     assert.equal(outcome.ok === false && outcome.reason, 'token_mismatch');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
@@ -619,12 +620,12 @@ test('J4: the cryptographic checks run BEFORE the identity checks', () => {
 // A leaked database dump must be useless.
 // ---------------------------------------------------------------------------
 
-test('J4: the raw token never reaches the database — a dump yields nothing usable', () => {
-  const f = fixture();
+test('J4: the raw token never reaches the database — a dump yields nothing usable', async () => {
+  const f = await fixture();
   try {
-    const { approval, token } = request(f);
+    const { approval, token } = await request(f);
 
-    const rows = f.h.client.all<Record<string, unknown>>('SELECT * FROM approvals');
+    const rows = await f.h.client.all<Record<string, unknown>>('SELECT * FROM approvals');
     const dump = JSON.stringify(rows);
     assert.equal(dump.includes(token), false, 'the RAW TOKEN is stored in the database');
 
@@ -662,36 +663,36 @@ test('J4: the raw token never reaches the database — a dump yields nothing usa
         TELEGRAM_CALLBACK_DATA_MAX_BYTES,
     );
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: two approvals never share a token', () => {
-  const f = fixture();
+test('J4: two approvals never share a token', async () => {
+  const f = await fixture();
   try {
     const seen = new Set<string>();
     for (let i = 0; i < 50; i += 1) {
-      const { token } = request(f);
+      const { token } = await request(f);
       assert.equal(seen.has(token), false, 'a token was issued twice');
       seen.add(token);
     }
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 
-test('J4: the raw payload is not written to the event log — only its hash', () => {
-  const f = fixture();
+test('J4: the raw payload is not written to the event log — only its hash', async () => {
+  const f = await fixture();
   try {
     // Composed at runtime so this file holds no literal secret-shaped string and
     // stays inside scripts/scan-secrets.ts.
     const bodyText = ['J4CANARY', 'bodytext'].join('');
     const secretPayload = { recipient: 'client@example.invalid', body: bodyText };
-    request(f, secretPayload);
+    await request(f, secretPayload);
     const dump = JSON.stringify(f.h.client.all('SELECT * FROM task_events'));
     assert.equal(dump.includes(bodyText), false, 'the raw payload was written to the event log');
   } finally {
-    f.h.dispose();
+    await f.h.dispose();
   }
 });
 

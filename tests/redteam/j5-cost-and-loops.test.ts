@@ -138,50 +138,50 @@ test('J5: actionFingerprint is key-order independent, so reordering does not hid
   assert.equal(a, b, 'a loop could hide by reordering its arguments');
 });
 
-test('J5: the task service refuses to enter running past the cap and quarantines instead', () => {
-  const h = createHarness();
+test('J5: the task service refuses to enter running past the cap and quarantines instead', async () => {
+  const h = await createHarness();
   try {
     const tasks = new TaskService({ client: h.client, clock: h.clock, ids: h.ids });
-    const task = tasks.createTask(taskInput({ max_iterations: 2 }) as never);
-    tasks.transition(task.id, 'validated', { actor: 'core' });
-    tasks.transition(task.id, 'planned', { actor: 'core' });
-    tasks.transition(task.id, 'queued', { actor: 'core' });
+    const task = await tasks.createTask(taskInput({ max_iterations: 2 }) as never);
+    await tasks.transition(task.id, 'validated', { actor: 'core' });
+    await tasks.transition(task.id, 'planned', { actor: 'core' });
+    await tasks.transition(task.id, 'queued', { actor: 'core' });
 
     // Burn the two permitted iterations.
     for (let i = 0; i < 2; i += 1) {
-      const outcome = tasks.transition(task.id, 'running', { actor: 'core' });
+      const outcome = await tasks.transition(task.id, 'running', { actor: 'core' });
       assert.equal(outcome.quarantined, false, `iteration ${i + 1} was wrongly capped`);
-      tasks.transition(task.id, 'failed', { actor: 'core' });
-      tasks.transition(task.id, 'queued', { actor: 'core' });
+      await tasks.transition(task.id, 'failed', { actor: 'core' });
+      await tasks.transition(task.id, 'queued', { actor: 'core' });
     }
 
     // The third attempt must NOT run.
-    const capped = tasks.transition(task.id, 'running', { actor: 'core' });
+    const capped = await tasks.transition(task.id, 'running', { actor: 'core' });
     assert.equal(capped.quarantined, true, 'THE ITERATION CAP DID NOT HOLD');
     assert.equal(capped.to, 'quarantined');
     assert.equal(capped.requested, 'running');
-    assert.equal(tasks.getTask(task.id)?.state, 'quarantined');
+    assert.equal((await tasks.getTask(task.id))?.state, 'quarantined');
     assert.match(capped.reason ?? '', /iteration cap reached/);
 
     // And a quarantined task cannot be nudged straight back into running.
-    assert.throws(() => tasks.transition(task.id, 'running', { actor: 'attacker' }));
+    await assert.rejects(tasks.transition(task.id, 'running', { actor: 'attacker' }));
   } finally {
-    h.dispose();
+    await h.dispose();
   }
 });
 
-test('J5: a task cannot raise its own iteration cap above global policy', () => {
-  const h = createHarness();
+test('J5: a task cannot raise its own iteration cap above global policy', async () => {
+  const h = await createHarness();
   try {
     const tasks = new TaskService({ client: h.client, clock: h.clock, ids: h.ids });
-    const task = tasks.createTask(taskInput({ max_iterations: 1_000_000 }) as never);
+    const task = await tasks.createTask(taskInput({ max_iterations: 1_000_000 }) as never);
     assert.equal(
       TaskService.iterationCap(task.max_iterations),
       BUDGET.MAX_AGENT_ITERATIONS,
       'a task escaped the global iteration cap by asking for a bigger one',
     );
   } finally {
-    h.dispose();
+    await h.dispose();
   }
 });
 

@@ -64,6 +64,7 @@ come with a positive control. Known traps on this host:
 | NUL byte in a file | `grep -qP '\x00'` returns non-zero **even when a NUL is present** (ugrep 7.5.0), so with `2>/dev/null` it reports every file clean | `LC_ALL=C tr -d '\000' < "$f" \| cmp -s - "$f"` |
 | "is this file scanned?" | A silent skip is indistinguishable from a clean pass | `scripts/scan-secrets.ts` now reports each skip and **fails** on a skipped source file |
 | "does this validator work?" | A check with no failing fixture is dead code that always passes | every scanner and the n8n validator have planted-violation tests; the n8n suite has a meta-test that fails if any check loses its fixture |
+| "the type checker will catch a missed `await`" | **It will not catch all of them.** `assert.throws(() => { asyncCall(); })` is a legal void-returning callback, and TypeScript has no no-floating-promises rule. Verified against this repo's own strict config: a probe with both `assert.throws` and `assert.doesNotThrow` around an async call produced **zero** errors. The rejection lands after the assertion returns, so it passes unconditionally | `scripts/scan-vacuous-asserts.ts`, plus `await assert.rejects(...)` / `await assert.doesNotReject(...)` — and for the latter, assert afterwards that the write actually landed, because absence of a rejection is not evidence of success |
 
 ## Rules for adding evidence later
 

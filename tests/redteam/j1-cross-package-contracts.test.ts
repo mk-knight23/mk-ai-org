@@ -128,9 +128,9 @@ test('J1: the state machine REJECTS every transition absent from LEGAL_TRANSITIO
   assert.ok(illegal > 0, 'every transition is legal — the table permits everything');
 });
 
-test('J1: the SERVICE refuses every illegal transition, matrix-driven from the contract', () => {
+test('J1: the SERVICE refuses every illegal transition, matrix-driven from the contract', async () => {
   // Not just the pure predicate: the real service, against the real schema.
-  const h = createHarness();
+  const h = await createHarness();
   try {
     const tasks = new TaskService({ client: h.client, clock: h.clock, ids: h.ids });
     let refused = 0;
@@ -140,13 +140,15 @@ test('J1: the SERVICE refuses every illegal transition, matrix-driven from the c
       for (const to of TASK_STATES) {
         if (allowed.has(to)) continue;
 
-        const task = tasks.createTask(
+        const task = await tasks.createTask(
           taskInput({ idempotency_key: `illegal:${from}->${to}` }) as never,
         );
         // Assert the illegal edge is refused using expectedFrom, so no real state
         // walk is needed to reach an arbitrary `from`.
-        assert.throws(
-          () => tasks.transition(task.id, to, { actor: 'j1', expectedFrom: from }),
+        // NOTE: assert.rejects, not assert.throws — the service is async now, so a
+        // synchronous throws() assertion would never see the rejection.
+        await assert.rejects(
+          tasks.transition(task.id, to, { actor: 'j1', expectedFrom: from }),
           (error: unknown) => error instanceof Error,
           `the service ACCEPTED the illegal transition ${from} -> ${to}`,
         );
@@ -155,7 +157,7 @@ test('J1: the SERVICE refuses every illegal transition, matrix-driven from the c
     }
     assert.ok(refused > 0);
   } finally {
-    h.dispose();
+    await h.dispose();
   }
 });
 
@@ -559,14 +561,14 @@ test('J2: every alias the ROUTER can select has a real chain in the GATEWAY', ()
 // Event and approval vocabularies shared across packages.
 // ---------------------------------------------------------------------------
 
-test('J2: the event types the core service writes are all declared in EVENT_TYPES', () => {
+test('J2: the event types the core service writes are all declared in EVENT_TYPES', async () => {
   const declared = new Set<string>(EVENT_TYPES);
-  const h = createHarness();
+  const h = await createHarness();
   try {
     const tasks = new TaskService({ client: h.client, clock: h.clock, ids: h.ids });
-    const task = tasks.createTask(taskInput() as never);
-    tasks.transition(task.id, 'validated', { actor: 'core' });
-    tasks.recordCost(task.id, {
+    const task = await tasks.createTask(taskInput() as never);
+    await tasks.transition(task.id, 'validated', { actor: 'core' });
+    await tasks.recordCost(task.id, {
       alias: 'mk-routine',
       real_model: 'deepseek-v4-flash',
       provider: 'deepseek',
@@ -575,13 +577,13 @@ test('J2: the event types the core service writes are all declared in EVENT_TYPE
       usd: 0.000_01,
     });
 
-    const rows = h.client.all<{ type: string }>('SELECT DISTINCT type FROM task_events');
+    const rows = await h.client.all<{ type: string }>('SELECT DISTINCT type FROM task_events');
     assert.ok(rows.length > 0, 'no events were written at all');
     for (const row of rows) {
       assert.ok(declared.has(row.type), `the core service wrote undeclared event type "${row.type}"`);
     }
   } finally {
-    h.dispose();
+    await h.dispose();
   }
 });
 
@@ -653,44 +655,54 @@ test('J2: the approval state vocabulary is shared, with no package-local extras'
   );
 });
 
-test('J2: the cost ledger only accepts providers on the approved list', () => {
-  const h = createHarness();
+test('J2: the cost ledger only accepts providers on the approved list', async () => {
+  const h = await createHarness();
   try {
     const tasks = new TaskService({ client: h.client, clock: h.clock, ids: h.ids });
-    const task = tasks.createTask(taskInput() as never);
+    const task = await tasks.createTask(taskInput() as never);
 
     // Every approved provider must be storable...
+    // NOTE: assert.doesNotReject, not assert.doesNotThrow. Against an async call the
+    // synchronous form passes VACUOUSLY — the rejection lands after the assertion has
+    // already returned, so nothing is actually verified.
     for (const provider of ALLOWED_PROVIDERS) {
-      assert.doesNotThrow(
-        () =>
-          tasks.recordCost(task.id, {
-            alias: 'mk-routine',
-            real_model: 'x',
-            provider,
-            tokens_in: 1,
-            tokens_out: 1,
-            usd: 0,
-          }),
+      await assert.doesNotReject(
+        tasks.recordCost(task.id, {
+          alias: 'mk-routine',
+          real_model: 'x',
+          provider,
+          tokens_in: 1,
+          tokens_out: 1,
+          usd: 0,
+        }),
         `approved provider "${provider}" was rejected by the cost ledger`,
       );
     }
 
     // ...and a non-approved one must be refused by the schema, not silently stored.
-    assert.throws(
-      () =>
-        tasks.recordCost(task.id, {
-          alias: 'mk-routine',
-          real_model: 'gpt-4o',
-          provider: 'openai',
-          tokens_in: 1,
-          tokens_out: 1,
-          usd: 1,
-        }),
+    await assert.rejects(
+      tasks.recordCost(task.id, {
+        alias: 'mk-routine',
+        real_model: 'gpt-4o',
+        provider: 'openai',
+        tokens_in: 1,
+        tokens_out: 1,
+        usd: 1,
+      }),
       /CHECK|constraint/i,
       'THE COST LEDGER ACCEPTED A PROHIBITED PROVIDER',
     );
+
+    // Prove the write actually landed for the approved providers, rather than trusting
+    // the absence of a rejection. A dropped write is invisible to doesNotReject.
+    const ledger = await h.client.all<{ provider: string }>('SELECT provider FROM cost_ledger');
+    assert.equal(
+      ledger.length,
+      ALLOWED_PROVIDERS.length,
+      `expected ${ALLOWED_PROVIDERS.length} ledger rows, found ${ledger.length} — a write was dropped`,
+    );
   } finally {
-    h.dispose();
+    await h.dispose();
   }
 });
 
