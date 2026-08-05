@@ -25,7 +25,29 @@ import type {
   TaskSubmission,
 } from './dispatcher.ts';
 import { createRefusalGate, createSeenSet } from './auth.ts';
+import { createRateLimiter } from './rate-limit.ts';
+import type { Clock, RateLimitConfig, RateLimiter } from './rate-limit.ts';
 import type { WebhookDeps } from './webhook-server.ts';
+
+export interface ManualClock {
+  readonly now: Clock;
+  advance(ms: number): void;
+}
+
+/**
+ * Deterministic clock, same shape as the reliability package's `manualClock`.
+ * Declared locally because this package imports nothing from `packages/reliability/`.
+ * Every rate-limit test drives time with this; none of them sleep.
+ */
+export function manualClock(startMs: number = 1_700_000_000_000): ManualClock {
+  let current = startMs;
+  return {
+    now: () => current,
+    advance: (ms: number) => {
+      current += ms;
+    },
+  };
+}
 
 export interface RecordedCall {
   readonly method: 'sendMessage' | 'answerCallbackQuery' | 'editMessageReplyMarkup';
@@ -188,6 +210,7 @@ export interface TestHarness {
   readonly transport: FakeTransport;
   readonly tasks: FakeTaskService;
   readonly approvals: MutableApprovalStore;
+  readonly rateLimiter: RateLimiter;
   readonly logs: () => readonly LogEntry[];
 }
 
@@ -211,6 +234,14 @@ export interface HarnessOptions {
    * approval can never succeed here by accident.
    */
   readonly currentPayloadHash?: (taskId: string) => Promise<string | null> | string | null;
+  /**
+   * Rate-limit budgets. Omitted means the PRODUCTION defaults, so every existing
+   * test runs against the real limiter rather than a disabled one — a limiter
+   * that is switched off in tests is a limiter nobody has watched work.
+   */
+  readonly rateLimit?: Omit<RateLimitConfig, 'clock'>;
+  /** Drives the limiter. Defaults to `now`, so one harness has one clock. */
+  readonly rateClock?: Clock;
 }
 
 export function createHarness(options: HarnessOptions = {}): TestHarness {
@@ -218,6 +249,11 @@ export function createHarness(options: HarnessOptions = {}): TestHarness {
   const tasks = createFakeTaskService(options.taskOptions);
   const approvals = createInMemoryApprovalStore();
   const logs: LogEntry[] = [];
+  const now = options.now ?? (() => new Date());
+  const rateLimiter = createRateLimiter({
+    ...(options.rateLimit ?? {}),
+    clock: options.rateClock ?? (() => now().getTime()),
+  });
 
   const deps: WebhookDeps = Object.freeze({
     secret: options.secret ?? TEST_SECRET,
@@ -228,7 +264,8 @@ export function createHarness(options: HarnessOptions = {}): TestHarness {
     currentPayloadHash: options.currentPayloadHash ?? (() => null),
     seen: createSeenSet(options.seenCapacity ?? 100),
     refusalGate: createRefusalGate(50),
-    now: options.now ?? (() => new Date()),
+    rateLimiter,
+    now,
     log: (entry: LogEntry) => {
       logs.push(entry);
     },
@@ -240,6 +277,7 @@ export function createHarness(options: HarnessOptions = {}): TestHarness {
     transport,
     tasks,
     approvals,
+    rateLimiter,
     logs: () => Object.freeze([...logs]),
   });
 }

@@ -16,6 +16,8 @@ import type { ApprovalLookup } from './approval-card.ts';
 import { asChatId, asId, asRecord, asText } from './update-narrow.ts';
 import { handleCallback } from './callback-handler.ts';
 import { handleTypedDecision } from './decision-handler.ts';
+import type { LimitedRateClass, RateLimiter } from './rate-limit.ts';
+import { classifyRateClass, rateLimitedMessage } from './rate-policy.ts';
 
 export const REPORT_KINDS = [
   'status',
@@ -128,6 +130,18 @@ export interface DispatchDeps {
   readonly currentPayloadHash: (taskId: string) => Promise<string | null> | string | null;
   readonly seen: BoundedSeenSet;
   readonly refusalGate: RefusalGate;
+  /**
+   * Per-sender inbound rate limit, applied in front of dispatch.
+   *
+   * REQUIRED, not optional, for the same reason `currentPayloadHash` is: an
+   * optional limiter is a limiter every future call site is free to forget, and
+   * the failure mode of forgetting is silent. `infra/dns-edge.md` calls
+   * origin-side limiting "not optional" — so it is not optional in the type
+   * either.
+   *
+   * It is consulted only AFTER the allowlist check. See `handleUpdate`.
+   */
+  readonly rateLimiter: RateLimiter;
   readonly now: () => Date;
   readonly log: (entry: LogEntry) => void;
   readonly botUsername?: string;
@@ -141,6 +155,12 @@ export type UpdateOutcome =
   | { readonly kind: 'submitted'; readonly task_id: string }
   | { readonly kind: 'reported'; readonly report: ReportKind | 'help' | 'start' }
   | { readonly kind: 'controlled'; readonly control: ControlKind }
+  | {
+      readonly kind: 'rate_limited';
+      readonly rateClass: LimitedRateClass;
+      /** False means the refusal was silent because the notice budget was spent. */
+      readonly notified: boolean;
+    }
   | { readonly kind: 'clarify' };
 
 const START_MESSAGE = 'Ready. Send /help for the command list.';
@@ -186,6 +206,25 @@ async function handleMessage(
 
   const routed = route(text, deps.botUsername);
   const decision = routed.decision;
+
+  // Rate limiting runs BEFORE anything that produces output or reaches the task
+  // service, including the prohibited-content refusal, so no branch below can be
+  // used as an unmetered outbound path. Routing itself is pure and table-driven,
+  // which is why it is safe to run first: it is needed to know which budget the
+  // message spends, and it costs nothing but CPU.
+  //
+  // De-duplication runs before this on purpose. A Telegram retry of a message we
+  // already handled must not spend a second request from the operator's budget.
+  const rate = deps.rateLimiter.check(operator, classifyRateClass(routed.parse));
+  if (!rate.allowed) {
+    deps.log({
+      level: 'warn',
+      event: 'rate_limited',
+      detail: `${rate.rateClass}:${rate.notify ? 'notified' : 'silent'}`,
+    });
+    if (rate.notify) await reply(deps, chatId, rateLimitedMessage(rate.retryAfterSeconds));
+    return { kind: 'rate_limited', rateClass: rate.rateClass, notified: rate.notify };
+  }
 
   if (decision.refusal !== null) {
     deps.log({ level: 'warn', event: 'request_refused', detail: decision.flags.join(',') });
@@ -315,6 +354,13 @@ export async function handleUpdate(update: unknown, deps: DispatchDeps): Promise
   const chatId = chat === null ? null : asChatId(chat.id);
   if (chatId === null) return { kind: 'ignored', reason: 'unsupported' };
 
+  // ORDERING IS LOAD-BEARING: the allowlist decides before the rate limiter is
+  // ever consulted, and the unauthorized branch below contains no rate-limit
+  // code at all. That is what makes a throttled unknown sender indistinguishable
+  // from an untouched one, and what keeps attacker-supplied ids out of the
+  // limiter's bounded map. Both arguments in full: see AUTH BEFORE LIMIT in
+  // ./rate-policy.ts. Unauthorized traffic is still bounded outbound by
+  // `refusalGate`, which answers each chat at most once.
   if (operator === null || !isAuthorized(operator, deps.allowlist)) {
     deps.log({ level: 'warn', event: 'unauthorized_sender' });
     const notify = deps.refusalGate.shouldNotify(chatId);

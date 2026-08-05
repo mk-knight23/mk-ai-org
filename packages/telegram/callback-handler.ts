@@ -20,6 +20,7 @@ import {
   authorizeDecision,
 } from './decision-handler.ts';
 import { asId, asRecord, asText } from './update-narrow.ts';
+import { RATE_LIMIT_CALLBACK_MESSAGE } from './rate-policy.ts';
 import type { DispatchDeps, UpdateOutcome } from './dispatcher.ts';
 
 /** Operator-facing text per failure reason. Never leaks internal detail. */
@@ -46,6 +47,32 @@ export async function handleCallback(
 
   if (!deps.seen.record(`callback:${queryId}`)) {
     return { kind: 'ignored', reason: 'duplicate' };
+  }
+
+  // A button press spends the `standard` budget: it reaches the approval store
+  // and the task service, so it is not read-only. It is checked before the
+  // callback data is parsed, so a flood of forged buttons is refused without
+  // touching the approval store at all.
+  //
+  // When the notice budget is spent we answer nothing. Telegram then shows the
+  // button spinning until it times out, which is a worse experience than a toast
+  // and a deliberate trade: answering every refused press is exactly the 1:1
+  // outbound amplification the notice budget exists to prevent.
+  const rate = deps.rateLimiter.check(operator, 'standard');
+  if (!rate.allowed) {
+    deps.log({
+      level: 'warn',
+      event: 'rate_limited',
+      detail: `callback:${rate.notify ? 'notified' : 'silent'}`,
+    });
+    if (rate.notify) {
+      await deps.transport.answerCallbackQuery({
+        callback_query_id: queryId,
+        text: RATE_LIMIT_CALLBACK_MESSAGE,
+        show_alert: true,
+      });
+    }
+    return { kind: 'rate_limited', rateClass: rate.rateClass, notified: rate.notify };
   }
 
   const refuse = async (reason: string): Promise<UpdateOutcome> => {
