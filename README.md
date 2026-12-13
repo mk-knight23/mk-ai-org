@@ -1,3 +1,5 @@
+![mk-ai-org — project banner](assets/banner.svg)
+
 # MK AI Organization — Phase 1
 
 A low-maintenance, server-hosted AI organization powered **exclusively by Chinese models**,
